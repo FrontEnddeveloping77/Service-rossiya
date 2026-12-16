@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from datetime import datetime, timezone
 
@@ -97,6 +98,9 @@ class Database:
         self._conn = None
 
     async def connect(self) -> None:
+        db_dir = os.path.dirname(self.path)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
         self._conn = await aiosqlite.connect(self.path)
         self._conn.row_factory = aiosqlite.Row
         await self._conn.execute("PRAGMA foreign_keys = ON")

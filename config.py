@@ -19,7 +19,7 @@ def load_config() -> Config:
 
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token or "PUT_YOUR_TOKEN_HERE" in token:
-        raise SystemExit("XATO: .env faylida BOT_TOKEN ko'rsatilmagan.")
+        raise SystemExit("XATO: BOT_TOKEN environment variable (yoki .env fayl) ko'rsatilmagan.")
 
     raw_ids = os.getenv("ADMIN_IDS", "")
     try:
@@ -27,7 +27,7 @@ def load_config() -> Config:
     except ValueError:
         raise SystemExit("XATO: ADMIN_IDS faqat raqamlardan iborat bo'lishi kerak (vergul bilan).")
     if not admin_ids:
-        raise SystemExit("XATO: .env faylida kamida bitta ADMIN_IDS kerak.")
+        raise SystemExit("XATO: kamida bitta ADMIN_IDS environment variable (yoki .env fayl) kerak.")
 
     tz_name = os.getenv("TIMEZONE", "Asia/Tashkent").strip()
     try:
