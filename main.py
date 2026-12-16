@@ -32,6 +32,7 @@ def setup_logging() -> None:
 
 async def send_daily_report_at_midnight(bot: Bot, db: Database, config) -> None:
     last_sent_date = None
+    last_cleanup_date = datetime.now(config.tz).date()
     while True:
         try:
             now = datetime.now(config.tz)
@@ -42,6 +43,7 @@ async def send_daily_report_at_midnight(bot: Bot, db: Database, config) -> None:
                 rep = await db.report(
                     start_local.astimezone(timezone.utc).strftime(fmt),
                     end_local.astimezone(timezone.utc).strftime(fmt),
+                    tz=config.tz,
                 )
                 for admin_id in config.admin_ids:
                     lang = await db.get_lang(admin_id)
@@ -65,6 +67,11 @@ async def send_daily_report_at_midnight(bot: Bot, db: Database, config) -> None:
                     except Exception:
                         logging.warning("Adminga avtomatik kunlik hisobot yuborilmadi: %s", admin_id)
                 last_sent_date = now.date()
+
+            if now.hour == 0 and now.minute >= 1 and last_cleanup_date != now.date():
+                cleaned = await db.cleanup_old_data(config.tz)
+                logging.info("Tungi tozalash bajarildi: %s", cleaned)
+                last_cleanup_date = now.date()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -81,6 +88,8 @@ async def main() -> None:
     db = Database(config.db_path)
     await db.connect()
     logging.info("Ma'lumotlar bazasiga ulandi: %s", config.db_path)
+    cleaned = await db.cleanup_old_data(config.tz)
+    logging.info("Eski ma'lumotlar tozalandi: %s", cleaned)
 
     bot = Bot(token=config.token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()

@@ -11,14 +11,16 @@ from aiogram.types import CallbackQuery, Message
 import keyboards as kb
 from config import Config
 from db import Database
-from states import AddService, AddWorker, AdminAddCustomer, EditService, EditWorker
+from states import AddService, AddWorker, AdminAddCustomer, EditOrder, EditService, EditWorker
 from texts import CUR_NAME, t, variants
 from utils import (
+    attach_display_names,
     chunk_lines,
     esc,
     find_next_unpriced_idx,
     fmt_amount,
     format_draft_services,
+    format_order_items_lines,
     normalize_phone,
     normalize_plate_key,
     parse_custom_services,
@@ -61,7 +63,7 @@ async def report(message: Message, state: FSMContext, db: Database, config: Conf
     start_utc = start_local.astimezone(timezone.utc).strftime(fmt)
     end_utc = end_local.astimezone(timezone.utc).strftime(fmt)
 
-    rep = await db.report(start_utc, end_utc)
+    rep = await db.report(start_utc, end_utc, tz=config.tz)
 
     if rep["income"]:
         # Rubl va so'm alohida ko'rsatiladi: ularni qo'shib bo'lmaydi
@@ -97,7 +99,7 @@ async def month_report(message: Message, state: FSMContext, db: Database, config
     else:
         end_local = (start_local + timedelta(days=32)).replace(day=1)
     fmt = "%Y-%m-%d %H:%M:%S"
-    rep = await db.report(start_local.astimezone(timezone.utc).strftime(fmt), end_local.astimezone(timezone.utc).strftime(fmt))
+    rep = await db.report(start_local.astimezone(timezone.utc).strftime(fmt), end_local.astimezone(timezone.utc).strftime(fmt), tz=config.tz)
     income = "\n".join(f"   • <b>{fmt_amount(r['total'])}</b> {CUR_NAME[r['currency']][lang]}" for r in rep["income"])
     if not income:
         income = "   • 0"
@@ -874,3 +876,390 @@ async def demo_clear(message: Message, db: Database, config: Config):
     lang = await db.get_lang(message.from_user.id)
     await db.clear_demo_data()
     await message.answer(t(lang, "demo_cleared"))
+
+
+# ============ Qabul qilingan mashinalarni tahrirlash / o'chirish ============
+@router.message(F.text.in_(variants("btn_edit_orders")))
+async def admin_edit_orders_list(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    orders = await db.list_active_orders()
+    if not orders:
+        await message.answer(t(lang, "edit_orders_empty"), reply_markup=kb.admin_menu(lang))
+        return
+    await message.answer(t(lang, "edit_orders_title", n=len(orders)), reply_markup=kb.admin_menu(lang))
+    for order in orders:
+        items = await attach_display_names(db, await db.list_order_items(order["id"]), lang)
+        text = t(
+            lang,
+            "edit_order_title",
+            plate=esc(order["car_plate"]),
+            services=format_order_items_lines(items, lang, with_status=True),
+        )
+        await message.answer(text, reply_markup=kb.order_item_kb(lang, order["id"], prefix="a"))
+
+
+@router.callback_query(F.data.startswith("aomenu:"))
+async def admin_edit_order_menu(call: CallbackQuery, state: FSMContext, db: Database):
+    await state.clear()
+    order_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    order = await db.get_order(order_id)
+    await call.answer()
+    if not order or order["status"] not in ("new", "in_progress"):
+        await call.message.answer(t(lang, "edit_not_found"))
+        return
+    items = await attach_display_names(db, await db.list_order_items(order_id), lang)
+    await call.message.answer(
+        t(lang, "edit_order_title", plate=esc(order["car_plate"]), services=format_order_items_lines(items, lang, with_status=True)),
+        reply_markup=kb.edit_order_menu(lang, order_id, prefix="a"),
+    )
+
+
+@router.callback_query(F.data.startswith("ado:"))
+async def admin_delete_order(call: CallbackQuery, state: FSMContext, db: Database):
+    _, order_id_str, action = call.data.split(":")
+    order_id = int(order_id_str)
+    lang = await db.get_lang(call.from_user.id)
+    order = await db.get_order(order_id)
+    await call.answer()
+    if not order or order["status"] not in ("new", "in_progress"):
+        await call.message.answer(t(lang, "edit_not_found"))
+        return
+    if action == "confirm":
+        await call.message.answer(
+            t(lang, "delete_order_confirm"),
+            reply_markup=kb.confirm_delete_order_kb(lang, order_id, prefix="a"),
+        )
+    elif action == "no":
+        await call.message.answer(t(lang, "cancelled"), reply_markup=kb.admin_menu(lang))
+    elif action == "yes":
+        if await db.delete_order(order_id):
+            await call.message.answer(t(lang, "delete_done", value=esc(order["car_plate"])), reply_markup=kb.admin_menu(lang))
+        else:
+            await call.message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+@router.callback_query(F.data.startswith("ao:"))
+async def admin_edit_order_action(call: CallbackQuery, state: FSMContext, db: Database):
+    _, order_id_str, action = call.data.split(":")
+    order_id = int(order_id_str)
+    lang = await db.get_lang(call.from_user.id)
+    order = await db.get_order(order_id)
+    if not order or order["status"] not in ("new", "in_progress"):
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        return
+    await call.answer()
+    if action == "plate":
+        await state.set_state(EditOrder.car_plate)
+        await state.update_data(edit_order_id=order_id)
+        await call.message.answer(t(lang, "edit_order_ask_plate"), reply_markup=kb.cancel_kb(lang))
+    elif action == "services":
+        items = await attach_display_names(db, await db.list_order_items(order_id), lang)
+        await call.message.answer(
+            t(lang, "edit_order_services_title", plate=esc(order["car_plate"])),
+            reply_markup=kb.edit_order_services_kb(lang, order_id, items, prefix="a"),
+        )
+    elif action == "addsvc":
+        services = await db.list_services()
+        await state.set_state(EditOrder.add_services)
+        sent = await call.message.answer(
+            t(lang, "admin_services_ask"),
+            reply_markup=kb.admin_customer_services_kb(lang, services, set(), [], prefix="aeoa"),
+        )
+        await state.update_data(
+            edit_order_id=order_id,
+            edit_order_plate=order["car_plate"],
+            selected_services=[],
+            custom_services=[],
+            kb_msg_id=sent.message_id,
+        )
+
+
+@router.message(EditOrder.car_plate, F.text)
+async def admin_save_order_plate(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    plate = " ".join(message.text.split()).upper()
+    if not 3 <= len(normalize_plate_key(plate)) <= 30 or len(plate) > 50:
+        await message.answer(t(lang, "customer_plate_bad"))
+        return
+    data = await state.get_data()
+    if not await db.update_order_plate(data["edit_order_id"], plate):
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await message.answer(t(lang, "edit_done", value=esc(plate)), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+@router.callback_query(F.data.startswith("aoidel:"))
+async def admin_delete_order_item(call: CallbackQuery, db: Database):
+    _, order_id_str, item_id_str = call.data.split(":")
+    order_id, item_id = int(order_id_str), int(item_id_str)
+    lang = await db.get_lang(call.from_user.id)
+    res = await db.delete_order_item(item_id, order_id)
+    if res == "last":
+        await call.answer(t(lang, "edit_order_item_last"), show_alert=True)
+        return
+    if res != "ok":
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        return
+    await call.answer(t(lang, "edit_order_item_deleted"))
+    items = await attach_display_names(db, await db.list_order_items(order_id), lang)
+    await call.message.edit_reply_markup(
+        reply_markup=kb.edit_order_services_kb(lang, order_id, items, prefix="a")
+    )
+
+
+@router.callback_query(F.data.startswith("aoiprice:"))
+async def admin_start_edit_order_item_price(call: CallbackQuery, state: FSMContext, db: Database):
+    _, order_id_str, item_id_str = call.data.split(":")
+    order_id, item_id = int(order_id_str), int(item_id_str)
+    lang = await db.get_lang(call.from_user.id)
+    item = await db.get_order_item(item_id)
+    if not item or item["order_id"] != order_id or item["status"] != "in_progress":
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        return
+    await call.answer()
+    items = await attach_display_names(db, [item], lang)
+    await state.set_state(EditOrder.item_price)
+    sent = await call.message.answer(
+        t(lang, "ask_custom_service_price", name=esc(items[0]["display_name"])),
+        reply_markup=kb.price_presets_kb(lang, prefix="aeoi"),
+    )
+    await state.update_data(
+        edit_order_id=order_id,
+        edit_item_id=item_id,
+        edit_item_name=items[0]["display_name"],
+        price_kb_msg_id=sent.message_id,
+    )
+
+
+@router.callback_query(EditOrder.item_price, F.data.startswith("aeoiprice:"))
+async def admin_pick_edit_order_item_price(call: CallbackQuery, state: FSMContext, db: Database):
+    lang = await db.get_lang(call.from_user.id)
+    value = call.data.split(":", 1)[1]
+    data = await state.get_data()
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    if value == "custom":
+        await state.update_data(price_kb_msg_id=None)
+        await call.message.answer(
+            t(lang, "ask_manual_service_price", name=esc(data["edit_item_name"])),
+            reply_markup=kb.cancel_kb(lang),
+        )
+        return
+    price = int(value)
+    if not await db.update_order_item_price(data["edit_item_id"], data["edit_order_id"], price, "RUB"):
+        await call.message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await call.message.answer(
+            t(lang, "edit_done", value=f"{fmt_amount(price)} {CUR_NAME['RUB'][lang]}"),
+            reply_markup=kb.admin_menu(lang),
+        )
+    await state.clear()
+
+
+@router.message(EditOrder.item_price, F.text)
+async def admin_manual_edit_order_item_price(message: Message, state: FSMContext, bot: Bot, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    parsed = parse_price_and_currency(message.text)
+    if parsed is None:
+        await message.answer(t(lang, "as_bad_price"))
+        return
+    price, currency = parsed
+    data = await state.get_data()
+    price_kb_msg_id = data.get("price_kb_msg_id")
+    if price_kb_msg_id:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=message.chat.id, message_id=price_kb_msg_id, reply_markup=None
+            )
+        except TelegramBadRequest:
+            pass
+    if not await db.update_order_item_price(data["edit_item_id"], data["edit_order_id"], price, currency):
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await message.answer(
+            t(lang, "edit_done", value=f"{fmt_amount(price)} {CUR_NAME[currency][lang]}"),
+            reply_markup=kb.admin_menu(lang),
+        )
+    await state.clear()
+
+
+@router.callback_query(EditOrder.add_services, F.data.startswith("aeoasvc:"))
+async def admin_edit_order_toggle_service(call: CallbackQuery, state: FSMContext, db: Database):
+    service_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    data = await state.get_data()
+    selected = set(data.get("selected_services", []))
+    if service_id in selected:
+        selected.remove(service_id)
+    else:
+        selected.add(service_id)
+    await state.update_data(selected_services=list(selected))
+    await call.answer()
+    await call.message.edit_reply_markup(
+        reply_markup=kb.admin_customer_services_kb(lang, await db.list_services(), selected, data.get("custom_services", []), prefix="aeoa")
+    )
+
+
+@router.callback_query(EditOrder.add_services, F.data.startswith("aeoacustom:"))
+async def admin_edit_order_toggle_custom(call: CallbackQuery, state: FSMContext, db: Database):
+    idx = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    data = await state.get_data()
+    custom_services = list(data.get("custom_services", []))
+    if 0 <= idx < len(custom_services):
+        custom_services[idx] = {**custom_services[idx], "selected": not custom_services[idx].get("selected", True)}
+        await state.update_data(custom_services=custom_services)
+    selected = set(data.get("selected_services", []))
+    await call.answer()
+    await call.message.edit_reply_markup(
+        reply_markup=kb.admin_customer_services_kb(lang, await db.list_services(), selected, custom_services, prefix="aeoa")
+    )
+
+
+@router.message(EditOrder.add_services, F.text)
+async def admin_edit_order_add_custom_text(message: Message, state: FSMContext, bot: Bot, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    parsed = parse_custom_services(message.text, allow_unpriced=True)
+    if not parsed:
+        await message.answer(t(lang, "admin_custom_services_bad"))
+        return
+    data = await state.get_data()
+    custom_services = list(data.get("custom_services", []))
+    for item in parsed:
+        custom_services.append({**item, "selected": True})
+    kb_msg_id = data.get("kb_msg_id")
+    if kb_msg_id:
+        try:
+            await bot.edit_message_reply_markup(chat_id=message.chat.id, message_id=kb_msg_id, reply_markup=None)
+        except TelegramBadRequest:
+            pass
+    selected_ids = list(data.get("selected_services", []))
+    lines = await format_draft_services(lang, db, selected_ids, custom_services)
+    sent = await message.answer(
+        t(lang, "admin_custom_services_added", services="\n".join(lines)),
+        reply_markup=kb.admin_customer_services_kb(lang, await db.list_services(), set(selected_ids), custom_services, prefix="aeoa"),
+    )
+    await state.update_data(custom_services=custom_services, kb_msg_id=sent.message_id)
+
+
+async def _ask_next_admin_edit_add_price(message: Message, state: FSMContext, lang: str, custom_services: list, idx: int):
+    await state.set_state(EditOrder.add_custom_price)
+    sent = await message.answer(
+        t(lang, "ask_custom_service_price", name=esc(custom_services[idx]["name"])),
+        reply_markup=kb.price_presets_kb(lang, prefix="aeoa"),
+    )
+    await state.update_data(custom_services=custom_services, price_target_idx=idx, price_kb_msg_id=sent.message_id)
+
+
+async def _finalize_admin_edit_add_items(message: Message, state: FSMContext, db: Database, lang: str, data: dict, custom_services: list):
+    selected = list(data.get("selected_services", []))
+    active_custom = [c for c in custom_services if c.get("selected", True)]
+    added = await db.add_items_to_order(data["edit_order_id"], selected, active_custom, worker_id=None)
+    if not added:
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await message.answer(
+            t(lang, "edit_order_items_added", plate=esc(data["edit_order_plate"])),
+            reply_markup=kb.admin_menu(lang),
+        )
+    await state.clear()
+
+
+@router.callback_query(EditOrder.add_services, F.data == "aeoasvc_done")
+async def admin_edit_order_add_done(call: CallbackQuery, state: FSMContext, db: Database):
+    lang = await db.get_lang(call.from_user.id)
+    data = await state.get_data()
+    selected = list(data.get("selected_services", []))
+    custom_services = list(data.get("custom_services", []))
+    if not selected and not [c for c in custom_services if c.get("selected", True)]:
+        await call.answer(t(lang, "customer_no_services"), show_alert=True)
+        return
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    next_idx = find_next_unpriced_idx(custom_services)
+    if next_idx is not None:
+        await _ask_next_admin_edit_add_price(call.message, state, lang, custom_services, next_idx)
+        return
+    await _finalize_admin_edit_add_items(call.message, state, db, lang, data, custom_services)
+
+
+@router.callback_query(F.data == "aeoasvc_cancel")
+async def admin_edit_order_add_cancel(call: CallbackQuery, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(call.from_user.id)
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await call.message.answer(t(lang, "cancelled"), reply_markup=kb.admin_menu(lang))
+
+
+@router.callback_query(EditOrder.add_custom_price, F.data.startswith("aeoaprice:"))
+async def admin_edit_order_pick_add_price(call: CallbackQuery, state: FSMContext, db: Database):
+    lang = await db.get_lang(call.from_user.id)
+    value = call.data.split(":", 1)[1]
+    data = await state.get_data()
+    custom_services = list(data.get("custom_services", []))
+    idx = data.get("price_target_idx")
+    if idx is None or not 0 <= idx < len(custom_services):
+        await call.answer(t(lang, "edit_failed"), show_alert=True)
+        await state.clear()
+        return
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    if value == "custom":
+        await state.update_data(price_kb_msg_id=None)
+        await call.message.answer(
+            t(lang, "ask_manual_service_price", name=esc(custom_services[idx]["name"])),
+            reply_markup=kb.cancel_kb(lang),
+        )
+        return
+    custom_services[idx] = {**custom_services[idx], "price": int(value), "currency": "RUB"}
+    next_idx = find_next_unpriced_idx(custom_services)
+    if next_idx is not None:
+        await _ask_next_admin_edit_add_price(call.message, state, lang, custom_services, next_idx)
+        return
+    await _finalize_admin_edit_add_items(call.message, state, db, lang, data, custom_services)
+
+
+@router.message(EditOrder.add_custom_price, F.text)
+async def admin_edit_order_manual_add_price(message: Message, state: FSMContext, bot: Bot, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    parsed = parse_price_and_currency(message.text)
+    if parsed is None:
+        await message.answer(t(lang, "as_bad_price"))
+        return
+    price, currency = parsed
+    data = await state.get_data()
+    price_kb_msg_id = data.get("price_kb_msg_id")
+    if price_kb_msg_id:
+        try:
+            await bot.edit_message_reply_markup(chat_id=message.chat.id, message_id=price_kb_msg_id, reply_markup=None)
+        except TelegramBadRequest:
+            pass
+    custom_services = list(data.get("custom_services", []))
+    idx = data.get("price_target_idx")
+    if idx is None or not 0 <= idx < len(custom_services):
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+        await state.clear()
+        return
+    custom_services[idx] = {**custom_services[idx], "price": price, "currency": currency}
+    next_idx = find_next_unpriced_idx(custom_services)
+    if next_idx is not None:
+        await _ask_next_admin_edit_add_price(message, state, lang, custom_services, next_idx)
+        return
+    await _finalize_admin_edit_add_items(message, state, db, lang, data, custom_services)

@@ -45,5 +45,19 @@ class AdminAddCustomer(StatesGroup):
     custom_price = State()
 
 
+class EditOrder(StatesGroup):
+    car_plate = State()
+    item_price = State()
+    add_services = State()
+    add_custom_price = State()
+
+
+class WorkerEditOrder(StatesGroup):
+    car_plate = State()
+    item_price = State()
+    add_services = State()
+    add_custom_price = State()
+
+
 class PublicCustomer(StatesGroup):
     services = State()

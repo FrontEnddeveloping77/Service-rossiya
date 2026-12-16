@@ -32,7 +32,7 @@ def admin_menu(lang: str) -> ReplyKeyboardMarkup:
             [KeyboardButton(text=t(lang, "btn_workers")), KeyboardButton(text=t(lang, "btn_services"))],
             [KeyboardButton(text=t(lang, "btn_edit_workers")), KeyboardButton(text=t(lang, "btn_edit_services"))],
             [KeyboardButton(text=t(lang, "btn_month_report")), KeyboardButton(text=t(lang, "btn_all_report"))],
-            [KeyboardButton(text=t(lang, "btn_admin_add_customer"))],
+            [KeyboardButton(text=t(lang, "btn_admin_add_customer")), KeyboardButton(text=t(lang, "btn_edit_orders"))],
             [KeyboardButton(text=t(lang, "btn_lang"))],
         ],
         resize_keyboard=True,
@@ -52,7 +52,7 @@ def worker_menu(lang: str) -> ReplyKeyboardMarkup:
         keyboard=[
             [KeyboardButton(text=t(lang, "btn_worker_arrived")), KeyboardButton(text=t(lang, "btn_worker_left"))],
             [KeyboardButton(text=t(lang, "btn_add_customer"))],
-            [KeyboardButton(text=t(lang, "btn_active_orders"))],
+            [KeyboardButton(text=t(lang, "btn_active_orders")), KeyboardButton(text=t(lang, "btn_edit_orders"))],
             [KeyboardButton(text=t(lang, "btn_lang"))],
         ],
         resize_keyboard=True,
@@ -179,17 +179,59 @@ PRESET_PRICES = (
 
 
 def price_presets_kb(lang: str, prefix: str) -> InlineKeyboardMarkup:
-    """19 ta tayyor narx tugmasi + 20-tugma ('O'zim yozaman')."""
+    """19 ta tayyor narx tugmasi + 'O'zim yozaman' tugmasi."""
     cur = CUR_NAME["RUB"][lang]
     buttons = [
         InlineKeyboardButton(
-            text=f"{idx}. {fmt_amount(amount)} {cur}",
+            text=f"{fmt_amount(amount)} {cur}",
             callback_data=f"{prefix}price:{amount}",
         )
-        for idx, amount in enumerate(PRESET_PRICES, 1)
+        for amount in PRESET_PRICES
     ]
     rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     rows.append([InlineKeyboardButton(text=t(lang, "btn_price_custom"), callback_data=f"{prefix}price:custom")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def order_item_kb(lang: str, order_id: int, prefix: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=t(lang, "btn_edit"), callback_data=f"{prefix}omenu:{order_id}"),
+    ]])
+
+
+def edit_order_menu(lang: str, order_id: int, prefix: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=t(lang, "edit_order_plate"), callback_data=f"{prefix}o:{order_id}:plate")],
+        [InlineKeyboardButton(text=t(lang, "edit_order_services"), callback_data=f"{prefix}o:{order_id}:services")],
+        [InlineKeyboardButton(text=t(lang, "btn_delete"), callback_data=f"{prefix}do:{order_id}:confirm")],
+    ])
+
+
+def confirm_delete_order_kb(lang: str, order_id: int, prefix: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=t(lang, "btn_delete_yes"), callback_data=f"{prefix}do:{order_id}:yes"),
+        InlineKeyboardButton(text=t(lang, "btn_cancel_action"), callback_data=f"{prefix}do:{order_id}:no"),
+    ]])
+
+
+def edit_order_services_kb(lang: str, order_id: int, items: list, prefix: str) -> InlineKeyboardMarkup:
+    rows = []
+    for item in items:
+        if item["status"] == "in_progress":
+            name = item.get("display_name") or item["service_name"]
+            price_str = f"{fmt_amount(item['price'])} {CUR_NAME[item['currency']][lang]}"
+            rows.append([
+                InlineKeyboardButton(
+                    text=f"💰 {name} — {price_str}",
+                    callback_data=f"{prefix}oiprice:{order_id}:{item['id']}",
+                ),
+                InlineKeyboardButton(
+                    text="🗑️",
+                    callback_data=f"{prefix}oidel:{order_id}:{item['id']}",
+                ),
+            ])
+    rows.append([InlineKeyboardButton(text=t(lang, "edit_order_add_service"), callback_data=f"{prefix}o:{order_id}:addsvc")])
+    rows.append([InlineKeyboardButton(text=t(lang, "edit_order_back"), callback_data=f"{prefix}omenu:{order_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

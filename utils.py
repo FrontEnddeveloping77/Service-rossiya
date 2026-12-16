@@ -140,6 +140,32 @@ def parse_price_and_currency(raw: str):
     return price, currency
 
 
+async def attach_display_names(db, items: list, lang: str) -> list:
+    """Buyurtma xizmatlariga tilga mos ko'rinish nomini biriktiradi."""
+    result = []
+    for item in items:
+        service = await db.get_service(item["service_id"]) if item.get("service_id") else None
+        name = None
+        if service:
+            name = service.get("name_ru") if lang == "ru" else service.get("name_uz")
+            name = name or service["name"]
+        result.append({**item, "display_name": name or item["service_name"]})
+    return result
+
+
+def format_order_items_lines(items: list, lang: str, with_status: bool = False) -> str:
+    lines = []
+    for item in items:
+        prefix = ""
+        if with_status:
+            tag_key = "order_item_done_tag" if item["status"] == "done" else "order_item_active_tag"
+            prefix = f"{t(lang, tag_key)} "
+        lines.append(
+            f"• {prefix}{esc(item['display_name'])} — {fmt_amount(item['price'])} {CUR_NAME[item['currency']][lang]}"
+        )
+    return "\n".join(lines)
+
+
 def find_next_unpriced_idx(custom_services: list):
     """Narxi hali belgilanmagan birinchi faol qo'lda yozilgan xizmat indeksini qaytaradi."""
     for idx, item in enumerate(custom_services):
