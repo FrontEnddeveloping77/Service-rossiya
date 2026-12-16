@@ -1,0 +1,131 @@
+import html
+import re
+
+from texts import CUR_NAME
+
+
+def esc(value) -> str:
+    """Foydalanuvchi kiritgan matnni HTML uchun xavfsiz qiladi."""
+    return html.escape(str(value), quote=False)
+
+
+def clean_digits(raw: str) -> str:
+    return re.sub(r"\D", "", raw or "")
+
+
+def normalize_phone(raw: str):
+    """
+    Telefon raqamini yagona ko'rinishga keltiradi (faqat raqamlar, '+' siz).
+    O'zbekiston (998XXXXXXXXX) va Rossiya/Qozog'iston (7XXXXXXXXXX) raqamlari qabul qilinadi.
+    Noto'g'ri bo'lsa None qaytaradi.
+    """
+    d = clean_digits(raw)
+    if len(d) == 9:                          # 901234567 -> O'zbekiston
+        d = "998" + d
+    elif len(d) == 10:                       # 9991234567 -> Rossiya
+        d = "7" + d
+    elif len(d) == 11 and d.startswith("8"):  # 89991234567 -> 79991234567
+        d = "7" + d[1:]
+    if (len(d) == 12 and d.startswith("998")) or (len(d) == 11 and d.startswith("7")):
+        return d
+    return None
+
+
+def parse_price(raw: str):
+    """'500', '150 000' -> int. Noto'g'ri bo'lsa None."""
+    s = re.sub(r"[\s_]", "", raw or "")
+    if not re.fullmatch(r"\d+", s, re.ASCII):
+        return None
+    value = int(s)
+    return value if 0 < value <= 1_000_000_000 else None
+
+
+def fmt_amount(n: int) -> str:
+    return f"{n:,}".replace(",", "\u00a0")
+
+
+async def format_draft_services(lang: str, db, selected_ids: list, custom_services: list) -> list:
+    """Tanlangan tayyor va qo'lda yozilgan xizmatlarni chiroyli qatorlarga formatlaydi."""
+    lines = []
+    for service_id in selected_ids:
+        service = await db.get_service(service_id)
+        if service:
+            name = service.get("name_ru") if lang == "ru" else service.get("name_uz")
+            name = name or service["name"]
+            lines.append(f"• {esc(name)} — {fmt_amount(service['price'])} {CUR_NAME[service['currency']][lang]}")
+    for item in custom_services:
+        if item.get("selected", True):
+            lines.append(f"• {esc(item['name'])} — {fmt_amount(item['price'])} {CUR_NAME[item['currency']][lang]}")
+    return lines
+
+
+_CYR_TO_LAT_PLATE = str.maketrans({
+    "А": "A",
+    "В": "B",
+    "Е": "E",
+    "Ё": "E",
+    "К": "K",
+    "М": "M",
+    "Н": "H",
+    "О": "O",
+    "Р": "P",
+    "С": "C",
+    "Т": "T",
+    "У": "Y",
+    "Х": "X",
+})
+
+
+def normalize_plate_key(raw: str) -> str:
+    """Mashina raqamini solishtirish uchun yagona ko'rinishga keltiradi (bo'shliq/tire siz, lotin)."""
+    cleaned = re.sub(r"[\s\-]+", "", raw or "").upper()
+    return cleaned.translate(_CYR_TO_LAT_PLATE)
+
+
+_CUSTOM_SVC_RE = re.compile(
+    r"^(?P<name>.+?)\s*(?:[-–—:]\s*)?(?P<price>\d[\d\s_]*)"
+    r"(?:\s*(?P<cur>rubl|rub|руб\.?|рублей|рубля|₽|so['ʻʼ’`]?m|som|sum|uzs|сум(?:ов|а)?|р\.?|r))?\.?$",
+    re.IGNORECASE,
+)
+
+_UZS_CURS = ("so", "som", "sum", "uzs", "сум")
+
+
+def parse_custom_services(raw: str):
+    """'kraskalash 500 rubl, tozalash 100 rubl' kabi matnni ishlar ro'yxatiga ajratadi."""
+    parts = [p.strip() for p in re.split(r"[,;\n]+", raw or "") if p.strip()]
+    if not parts:
+        return None
+
+    items = []
+    for part in parts:
+        m = _CUSTOM_SVC_RE.match(part)
+        if not m:
+            return None
+        name = " ".join(m.group("name").rstrip("-–—: ").split())
+        if not 2 <= len(name) <= 80:
+            return None
+        price = parse_price(m.group("price"))
+        if price is None:
+            return None
+        cur_raw = (m.group("cur") or "").casefold()
+        if any(cur_raw.startswith(prefix) for prefix in _UZS_CURS):
+            currency = "UZS"
+        else:
+            currency = "RUB"
+        items.append({"name": name, "price": price, "currency": currency})
+    return items
+
+
+def chunk_lines(lines, limit: int = 3500):
+    """Uzun ro'yxatni Telegram limiti (4096 belgi) dan oshmaydigan bo'laklarga bo'ladi."""
+    chunks, current, size = [], [], 0
+    for line in lines:
+        if current and size + len(line) + 1 > limit:
+            chunks.append("\n".join(current))
+            current, size = [], 0
+        current.append(line)
+        size += len(line) + 1
+    if current:
+        chunks.append("\n".join(current))
+    return chunks

@@ -1,0 +1,745 @@
+"""Admin paneli: hisobot, ishchi qo'shish, ish qo'shish, ro'yxatlar."""
+import logging
+from datetime import datetime, timedelta, timezone
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.filters import BaseFilter, Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+
+import keyboards as kb
+from config import Config
+from db import Database
+from states import AddService, AddWorker, AdminAddCustomer, EditService, EditWorker
+from texts import CUR_NAME, t, variants
+from utils import (
+    chunk_lines,
+    esc,
+    fmt_amount,
+    format_draft_services,
+    normalize_phone,
+    normalize_plate_key,
+    parse_custom_services,
+    parse_price,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class IsAdmin(BaseFilter):
+    async def __call__(self, event: Message | CallbackQuery, config: Config) -> bool:
+        return event.from_user is not None and event.from_user.id in config.admin_ids
+
+
+router = Router(name="admin")
+router.message.filter(IsAdmin())
+router.callback_query.filter(IsAdmin())
+
+
+# ============ Bekor qilish (istalgan bosqichda) ============
+@router.message(F.text.in_(variants("btn_cancel")))
+async def cancel(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    await message.answer(t(lang, "cancelled"), reply_markup=kb.admin_menu(lang))
+
+
+# ============ Bugungi hisobot ============
+@router.message(F.text.in_(variants("btn_report")))
+async def report(message: Message, state: FSMContext, db: Database, config: Config):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+
+    # "Bugun" = mahalliy vaqt bo'yicha 00:00 dan 24:00 gacha. Bazadagi UTC ga o'giriladi.
+    now_local = datetime.now(config.tz)
+    start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_local = start_local + timedelta(days=1)
+    fmt = "%Y-%m-%d %H:%M:%S"
+    start_utc = start_local.astimezone(timezone.utc).strftime(fmt)
+    end_utc = end_local.astimezone(timezone.utc).strftime(fmt)
+
+    rep = await db.report(start_utc, end_utc)
+
+    if rep["income"]:
+        # Rubl va so'm alohida ko'rsatiladi: ularni qo'shib bo'lmaydi
+        income = "\n".join(
+            f"   • <b>{fmt_amount(r['total'])}</b> {CUR_NAME[r['currency']][lang]}" for r in rep["income"]
+        )
+    else:
+        income = "   • 0"
+
+    text = "\n".join([
+        t(lang, "report_title", date=now_local.strftime("%d.%m.%Y")),
+        "",
+        t(lang, "report_arrived", n=rep["arrived"]),
+        t(lang, "report_done", n=rep["done"]),
+        "",
+        t(lang, "report_income"),
+        income,
+    ])
+    await message.answer(text, reply_markup=kb.admin_menu(lang))
+
+
+# ============ Oylik va umumiy hisobotlar ============
+@router.message(F.text.in_(variants("btn_month_report")))
+async def month_report(message: Message, state: FSMContext, db: Database, config: Config):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    now_local = datetime.now(config.tz)
+    start_local = now_local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if now_local.date() == now_local.replace(day=1).date():
+        end_local = start_local + timedelta(days=32)
+        end_local = end_local.replace(day=1)
+    else:
+        end_local = (start_local + timedelta(days=32)).replace(day=1)
+    fmt = "%Y-%m-%d %H:%M:%S"
+    rep = await db.report(start_local.astimezone(timezone.utc).strftime(fmt), end_local.astimezone(timezone.utc).strftime(fmt))
+    income = "\n".join(f"   • <b>{fmt_amount(r['total'])}</b> {CUR_NAME[r['currency']][lang]}" for r in rep["income"])
+    if not income:
+        income = "   • 0"
+    text = "\n".join([
+        t(lang, "report_month_title", month=now_local.strftime("%m.%Y")),
+        "",
+        t(lang, "report_arrived", n=rep["arrived"]),
+        t(lang, "report_done", n=rep["done"]),
+        "",
+        t(lang, "report_income"),
+        income,
+    ])
+    await message.answer(text, reply_markup=kb.admin_menu(lang))
+
+
+@router.message(F.text.in_(variants("btn_all_report")))
+async def all_report(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    rep = await db.report("1970-01-01 00:00:00", "2999-12-31 23:59:59")
+    income = "\n".join(f"   • <b>{fmt_amount(r['total'])}</b> {CUR_NAME[r['currency']][lang]}" for r in rep["income"])
+    if not income:
+        income = "   • 0"
+    text = "\n".join([
+        t(lang, "report_all_title"),
+        "",
+        t(lang, "report_arrived", n=rep["arrived"]),
+        t(lang, "report_done", n=rep["done"]),
+        "",
+        t(lang, "report_income"),
+        income,
+    ])
+    await message.answer(text, reply_markup=kb.admin_menu(lang))
+
+
+# ============ Ishchi qo'shish ============
+@router.message(F.text.in_(variants("btn_add_worker")))
+async def add_worker_start(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    await state.set_state(AddWorker.full_name)
+    await message.answer(t(lang, "aw_ask_name"), reply_markup=kb.cancel_kb(lang))
+
+
+@router.message(AddWorker.full_name, F.text)
+async def aw_full_name(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    name = " ".join(message.text.split())
+    if not 3 <= len(name) <= 100:
+        await message.answer(t(lang, "aw_bad_name"))
+        return
+    await state.update_data(full_name=name)
+    await state.set_state(AddWorker.specialty)
+    await message.answer(t(lang, "aw_ask_specialty"))
+
+
+@router.message(AddWorker.specialty, F.text)
+async def aw_specialty(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    specialty = " ".join(message.text.split())
+    if not 2 <= len(specialty) <= 60:
+        await message.answer(t(lang, "aw_bad_specialty"))
+        return
+    await state.update_data(specialty=specialty)
+    await state.set_state(AddWorker.phone)
+    await message.answer(t(lang, "aw_ask_phone"))
+
+
+async def _save_worker(message: Message, state: FSMContext, bot: Bot, db: Database, raw_phone: str):
+    lang = await db.get_lang(message.from_user.id)
+    phone = normalize_phone(raw_phone)
+    if phone is None:
+        await message.answer(t(lang, "aw_bad_phone"))
+        return
+
+    data = await state.get_data()
+    worker_id = await db.add_worker(data["full_name"], data["specialty"], phone)
+    if worker_id is None:
+        await message.answer(t(lang, "aw_duplicate"))
+        return
+
+    # Agar bu raqamli odam botga allaqachon kirgan bo'lsa, darhol ulaymiz va xabar beramiz
+    linked = False
+    user = await db.find_user_by_phone(phone)
+    if user and await db.link_worker_tg(worker_id, user["tg_id"]):
+        linked = True
+        user_lang = user["lang"] or "uz"
+        try:
+            await bot.send_message(
+                user["tg_id"],
+                t(user_lang, "worker_linked_notice", specialty=esc(data["specialty"])),
+                reply_markup=kb.basic_menu(user_lang),
+            )
+        except TelegramAPIError:
+            logger.warning("Ishchiga xabar yuborib bo'lmadi: %s", user["tg_id"])
+
+    await state.clear()
+    await message.answer(
+        t(
+            lang,
+            "aw_done_linked" if linked else "aw_done",
+            name=esc(data["full_name"]),
+            specialty=esc(data["specialty"]),
+            phone="+" + phone,
+        ),
+        reply_markup=kb.admin_menu(lang),
+    )
+
+
+@router.message(AddWorker.phone, F.contact)
+async def aw_phone_contact(message: Message, state: FSMContext, bot: Bot, db: Database):
+    await _save_worker(message, state, bot, db, message.contact.phone_number)
+
+
+@router.message(AddWorker.phone, F.text)
+async def aw_phone_text(message: Message, state: FSMContext, bot: Bot, db: Database):
+    await _save_worker(message, state, bot, db, message.text)
+
+
+# ============ Admin orqali yangi mashina qabul qilish ==========
+@router.message(F.text.in_(variants("btn_admin_add_customer")))
+async def admin_add_customer_start(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    await state.set_state(AdminAddCustomer.car_plate)
+    await message.answer(t(lang, "customer_plate_ask"), reply_markup=kb.cancel_kb(lang))
+
+
+@router.message(AdminAddCustomer.car_plate, F.text)
+async def admin_add_customer_plate(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    plate = " ".join(message.text.split()).upper()
+    if not 3 <= len(normalize_plate_key(plate)) <= 30 or len(plate) > 50:
+        await message.answer(t(lang, "customer_plate_bad"))
+        return
+    services = await db.list_services()
+    await state.set_state(AdminAddCustomer.services)
+    sent = await message.answer(
+        t(lang, "admin_services_ask"),
+        reply_markup=kb.admin_customer_services_kb(lang, services, set(), []),
+    )
+    await state.update_data(
+        car_plate=plate,
+        selected_services=[],
+        custom_services=[],
+        kb_msg_id=sent.message_id,
+    )
+
+
+@router.callback_query(AdminAddCustomer.services, F.data.startswith("adcsvc:"))
+async def admin_toggle_customer_service(call: CallbackQuery, state: FSMContext, db: Database):
+    service_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    data = await state.get_data()
+    selected = set(data.get("selected_services", []))
+    if service_id in selected:
+        selected.remove(service_id)
+    else:
+        selected.add(service_id)
+    custom_services = data.get("custom_services", [])
+    await state.update_data(selected_services=list(selected))
+    await call.answer()
+    await call.message.edit_reply_markup(
+        reply_markup=kb.admin_customer_services_kb(lang, await db.list_services(), selected, custom_services)
+    )
+
+
+@router.callback_query(AdminAddCustomer.services, F.data.startswith("adccustom:"))
+async def admin_toggle_custom_service(call: CallbackQuery, state: FSMContext, db: Database):
+    idx = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    data = await state.get_data()
+    custom_services = list(data.get("custom_services", []))
+    if 0 <= idx < len(custom_services):
+        custom_services[idx] = {**custom_services[idx], "selected": not custom_services[idx].get("selected", True)}
+        await state.update_data(custom_services=custom_services)
+    selected = set(data.get("selected_services", []))
+    await call.answer()
+    await call.message.edit_reply_markup(
+        reply_markup=kb.admin_customer_services_kb(lang, await db.list_services(), selected, custom_services)
+    )
+
+
+@router.message(AdminAddCustomer.services, F.text)
+async def admin_add_custom_services_text(message: Message, state: FSMContext, bot: Bot, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    parsed = parse_custom_services(message.text)
+    if not parsed:
+        await message.answer(t(lang, "admin_custom_services_bad"))
+        return
+
+    data = await state.get_data()
+    custom_services = list(data.get("custom_services", []))
+    for item in parsed:
+        custom_services.append({**item, "selected": True})
+
+    kb_msg_id = data.get("kb_msg_id")
+    if kb_msg_id:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=message.chat.id, message_id=kb_msg_id, reply_markup=None
+            )
+        except TelegramBadRequest:
+            pass
+
+    selected_ids = list(data.get("selected_services", []))
+    lines = await format_draft_services(lang, db, selected_ids, custom_services)
+    services = await db.list_services()
+    sent = await message.answer(
+        t(lang, "admin_custom_services_added", services="\n".join(lines)),
+        reply_markup=kb.admin_customer_services_kb(lang, services, set(selected_ids), custom_services),
+    )
+    await state.update_data(custom_services=custom_services, kb_msg_id=sent.message_id)
+
+
+@router.callback_query(AdminAddCustomer.services, F.data == "adcsvc_done")
+async def admin_finish_customer_service(call: CallbackQuery, state: FSMContext, db: Database):
+    lang = await db.get_lang(call.from_user.id)
+    data = await state.get_data()
+    selected = list(data.get("selected_services", []))
+    active_custom = [c for c in data.get("custom_services", []) if c.get("selected", True)]
+    if not selected and not active_custom:
+        await call.answer(t(lang, "customer_no_services"), show_alert=True)
+        return
+
+    plate = data.get("car_plate")
+    if not plate:
+        await call.answer(t(lang, "edit_failed"), show_alert=True)
+        await state.clear()
+        return
+
+    order = await db.create_admin_car_order(plate, selected, active_custom)
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    if not order:
+        await call.message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+        await state.clear()
+        return
+
+    service_lines = await format_draft_services(lang, db, selected, active_custom)
+    await call.message.answer(
+        t(lang, "admin_customer_added", plate=esc(plate), services="\n".join(service_lines)),
+        reply_markup=kb.admin_menu(lang),
+    )
+    await state.clear()
+
+
+@router.callback_query(F.data == "adcsvc_cancel")
+async def admin_cancel_customer_service(call: CallbackQuery, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(call.from_user.id)
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await call.message.answer(t(lang, "cancelled"), reply_markup=kb.admin_menu(lang))
+
+
+# ============ Ish (xizmat) qo'shish ============
+@router.message(F.text.in_(variants("btn_add_service")))
+async def add_service_start(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    await state.set_state(AddService.name_uz)
+    await message.answer(t(lang, "as_ask_name_uz"), reply_markup=kb.cancel_kb(lang))
+
+
+@router.message(AddService.name_uz, F.text)
+async def as_name_uz(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    name_uz = " ".join(message.text.split())
+    if not 2 <= len(name_uz) <= 80:
+        await message.answer(t(lang, "as_bad_name"))
+        return
+    await state.update_data(name_uz=name_uz)
+    await state.set_state(AddService.name_ru)
+    await message.answer(t(lang, "as_ask_name_ru"), reply_markup=kb.cancel_kb(lang))
+
+
+@router.message(AddService.name_ru, F.text)
+async def as_name_ru(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    name_ru = " ".join(message.text.split())
+    if not 2 <= len(name_ru) <= 80:
+        await message.answer(t(lang, "as_bad_name"))
+        return
+    await state.update_data(name_ru=name_ru)
+    await state.set_state(AddService.price)
+    await message.answer(t(lang, "as_ask_price"))
+
+
+@router.message(AddService.price, F.text)
+async def as_price(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    price = parse_price(message.text)
+    if price is None:
+        await message.answer(t(lang, "as_bad_price"))
+        return
+    await state.update_data(price=price)
+    await state.set_state(AddService.currency)
+    await message.answer(t(lang, "as_ask_currency"), reply_markup=kb.currency_kb(lang))
+
+
+@router.message(AddService.currency)
+async def as_currency_text(message: Message, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    await message.answer(t(lang, "as_use_buttons"))
+
+
+@router.callback_query(AddService.currency, F.data.in_({"cur:RUB", "cur:UZS"}))
+async def as_currency(call: CallbackQuery, state: FSMContext, bot: Bot, db: Database):
+    uid = call.from_user.id
+    lang = await db.get_lang(uid)
+    currency = call.data.split(":", 1)[1]
+    data = await state.get_data()
+    await call.answer()
+
+    try:
+        await bot.edit_message_reply_markup(
+            chat_id=uid, message_id=call.message.message_id, reply_markup=None
+        )
+    except TelegramBadRequest:
+        pass
+
+    service_id = await db.add_service(data["name_uz"], data["name_ru"], data["price"], currency)
+    await state.clear()
+    if service_id is None:
+        await bot.send_message(
+            uid, t(lang, "as_duplicate", name=esc(data["name_uz"])), reply_markup=kb.admin_menu(lang)
+        )
+        return
+    display_name = data["name_ru"] if lang == "ru" else data["name_uz"]
+    await bot.send_message(
+        uid,
+        t(lang, "as_done", name=esc(display_name), price=fmt_amount(data["price"]), cur=CUR_NAME[currency][lang]),
+        reply_markup=kb.admin_menu(lang),
+    )
+
+
+# ============ Ro'yxatlar ============
+@router.message(F.text.in_(variants("btn_workers")))
+async def list_workers(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    workers = await db.list_workers()
+    if not workers:
+        await message.answer(t(lang, "workers_empty"), reply_markup=kb.admin_menu(lang))
+        return
+    await message.answer(t(lang, "workers_title", n=len(workers)), reply_markup=kb.admin_menu(lang))
+    for i, w in enumerate(workers, 1):
+        status = t(lang, "worker_linked" if w["tg_id"] else "worker_pending")
+        text = f"{i}. <b>{esc(w['full_name'])}</b> — {esc(w['specialty'])}\n    📱 +{w['phone']} · {status}"
+        await message.answer(text)
+
+
+@router.message(F.text.in_(variants("btn_services")))
+async def list_services(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    services = await db.list_services()
+    if not services:
+        await message.answer(t(lang, "services_empty"), reply_markup=kb.admin_menu(lang))
+        return
+    await message.answer(t(lang, "services_title", n=len(services)), reply_markup=kb.admin_menu(lang))
+    for i, s in enumerate(services, 1):
+        text = f"{i}. {esc(s['name'])} — <b>{fmt_amount(s['price'])}</b> {CUR_NAME[s['currency']][lang]}"
+        await message.answer(text)
+
+
+# ============ Ishchilarni va ishlarni tahrirlash ==========
+@router.message(F.text.in_(variants("btn_edit_workers")))
+async def edit_workers_list(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    workers = await db.list_workers()
+    if not workers:
+        await message.answer(t(lang, "workers_empty"), reply_markup=kb.admin_menu(lang))
+        return
+    await message.answer(t(lang, "edit_workers_title", n=len(workers)), reply_markup=kb.admin_menu(lang))
+    for i, w in enumerate(workers, 1):
+        text = f"{i}. <b>{esc(w['full_name'])}</b> — {esc(w['specialty'])}\n    📱 +{w['phone']}"
+        await message.answer(text, reply_markup=kb.worker_item_kb(lang, w["id"]))
+
+
+@router.message(F.text.in_(variants("btn_edit_services")))
+async def edit_services_list(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    services = await db.list_services()
+    if not services:
+        await message.answer(t(lang, "services_empty"), reply_markup=kb.admin_menu(lang))
+        return
+    await message.answer(t(lang, "edit_services_title", n=len(services)), reply_markup=kb.admin_menu(lang))
+    for i, s in enumerate(services, 1):
+        text = f"{i}. {esc(s['name'])} — <b>{fmt_amount(s['price'])}</b> {CUR_NAME[s['currency']][lang]}"
+        await message.answer(text, reply_markup=kb.service_item_kb(lang, s["id"]))
+
+
+@router.callback_query(F.data.startswith("ewmenu:"))
+async def edit_worker_menu(call: CallbackQuery, state: FSMContext, db: Database):
+    await state.clear()
+    worker_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    worker = await db.get_worker(worker_id)
+    await call.answer()
+    if not worker:
+        await call.message.answer(t(lang, "edit_not_found"))
+        return
+    await call.message.answer(
+        t(lang, "edit_worker_title", name=esc(worker["full_name"]), specialty=esc(worker["specialty"]), phone=worker["phone"]),
+        reply_markup=kb.edit_worker_menu(lang, worker_id),
+    )
+
+
+@router.callback_query(F.data.startswith("esmenu:"))
+async def edit_service_menu(call: CallbackQuery, state: FSMContext, db: Database):
+    await state.clear()
+    service_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    service = await db.get_service(service_id)
+    await call.answer()
+    if not service:
+        await call.message.answer(t(lang, "edit_not_found"))
+        return
+    await call.message.answer(
+        t(lang, "edit_service_title", name=esc(service["name"]), price=fmt_amount(service["price"]), cur=CUR_NAME[service["currency"]][lang]),
+        reply_markup=kb.edit_service_menu(lang, service_id),
+    )
+
+
+@router.callback_query(F.data.startswith("dw:"))
+async def delete_worker(call: CallbackQuery, state: FSMContext, db: Database):
+    _, worker_id, action = call.data.split(":")
+    lang = await db.get_lang(call.from_user.id)
+    worker_id = int(worker_id)
+    worker = await db.get_worker(worker_id)
+    await call.answer()
+    if not worker:
+        await call.message.answer(t(lang, "edit_not_found"))
+        return
+    if action == "confirm":
+        await call.message.answer(
+            t(lang, "delete_worker_confirm"),
+            reply_markup=kb.confirm_delete_worker_kb(lang, worker_id),
+        )
+    elif action == "no":
+        await call.message.answer(t(lang, "cancelled"), reply_markup=kb.admin_menu(lang))
+    elif action == "yes":
+        if await db.deactivate_worker(worker_id):
+            await call.message.answer(t(lang, "delete_done", value=esc(worker["full_name"])), reply_markup=kb.admin_menu(lang))
+        else:
+            await call.message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+@router.callback_query(F.data.startswith("ds:"))
+async def delete_service(call: CallbackQuery, state: FSMContext, db: Database):
+    _, service_id, action = call.data.split(":")
+    lang = await db.get_lang(call.from_user.id)
+    service_id = int(service_id)
+    service = await db.get_service(service_id)
+    await call.answer()
+    if not service:
+        await call.message.answer(t(lang, "edit_not_found"))
+        return
+    if action == "confirm":
+        await call.message.answer(
+            t(lang, "delete_service_confirm"),
+            reply_markup=kb.confirm_delete_service_kb(lang, service_id),
+        )
+    elif action == "no":
+        await call.message.answer(t(lang, "cancelled"), reply_markup=kb.admin_menu(lang))
+    elif action == "yes":
+        if await db.deactivate_service(service_id):
+            await call.message.answer(t(lang, "delete_done", value=esc(service["name"])), reply_markup=kb.admin_menu(lang))
+        else:
+            await call.message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+@router.callback_query(F.data.startswith("ew:"))
+async def start_edit_worker(call: CallbackQuery, state: FSMContext, db: Database):
+    _, worker_id, field = call.data.split(":")
+    lang = await db.get_lang(call.from_user.id)
+    if not await db.get_worker(int(worker_id)):
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        return
+    await state.update_data(worker_id=int(worker_id))
+    await call.answer()
+    if field == "name":
+        await state.set_state(EditWorker.full_name)
+        await call.message.answer(t(lang, "edit_worker_ask_name"), reply_markup=kb.cancel_kb(lang))
+    elif field == "specialty":
+        await state.set_state(EditWorker.specialty)
+        await call.message.answer(t(lang, "edit_worker_ask_specialty"), reply_markup=kb.cancel_kb(lang))
+    elif field == "phone":
+        await state.set_state(EditWorker.phone)
+        await call.message.answer(t(lang, "edit_worker_ask_phone"), reply_markup=kb.cancel_kb(lang))
+
+
+@router.message(EditWorker.full_name, F.text)
+async def save_worker_name(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    name = " ".join(message.text.split())
+    if not 3 <= len(name) <= 100:
+        await message.answer(t(lang, "aw_bad_name"))
+        return
+    data = await state.get_data()
+    if not await db.update_worker(data["worker_id"], full_name=name):
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await message.answer(t(lang, "edit_done", value=esc(name)), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+@router.message(EditWorker.specialty, F.text)
+async def save_worker_specialty(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    specialty = " ".join(message.text.split())
+    if not 2 <= len(specialty) <= 60:
+        await message.answer(t(lang, "aw_bad_specialty"))
+        return
+    data = await state.get_data()
+    if not await db.update_worker(data["worker_id"], specialty=specialty):
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await message.answer(t(lang, "edit_done", value=esc(specialty)), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+@router.message(EditWorker.phone)
+async def save_worker_phone(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    raw_phone = message.contact.phone_number if message.contact else message.text
+    phone = normalize_phone(raw_phone)
+    if phone is None:
+        await message.answer(t(lang, "aw_bad_phone"))
+        return
+    data = await state.get_data()
+    if not await db.update_worker(data["worker_id"], phone=phone):
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await message.answer(t(lang, "edit_done", value="+" + phone), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+@router.callback_query(F.data.startswith("es:"))
+async def start_edit_service(call: CallbackQuery, state: FSMContext, db: Database):
+    _, service_id, field = call.data.split(":")
+    lang = await db.get_lang(call.from_user.id)
+    if not await db.get_service(int(service_id)):
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        return
+    await state.update_data(service_id=int(service_id))
+    await call.answer()
+    if field == "name":
+        await state.set_state(EditService.name_uz)
+        await call.message.answer(t(lang, "edit_service_ask_name_uz"), reply_markup=kb.cancel_kb(lang))
+    elif field == "price":
+        await state.set_state(EditService.price)
+        await call.message.answer(t(lang, "edit_service_ask_price"), reply_markup=kb.cancel_kb(lang))
+    elif field == "currency":
+        await call.message.answer(t(lang, "as_ask_currency"), reply_markup=kb.service_currency_kb(lang, int(service_id)))
+
+
+@router.message(EditService.name_uz, F.text)
+async def save_service_name_uz(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    name_uz = " ".join(message.text.split())
+    if not 2 <= len(name_uz) <= 80:
+        await message.answer(t(lang, "as_bad_name"))
+        return
+    await state.update_data(name_uz=name_uz)
+    await state.set_state(EditService.name_ru)
+    await message.answer(t(lang, "edit_service_ask_name_ru"), reply_markup=kb.cancel_kb(lang))
+
+
+@router.message(EditService.name_ru, F.text)
+async def save_service_name_ru(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    name_ru = " ".join(message.text.split())
+    if not 2 <= len(name_ru) <= 80:
+        await message.answer(t(lang, "as_bad_name"))
+        return
+    data = await state.get_data()
+    name_uz = data["name_uz"]
+    if not await db.update_service(
+        data["service_id"],
+        name=name_uz,
+        name_key=name_uz.casefold(),
+        name_uz=name_uz,
+        name_ru=name_ru,
+    ):
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await message.answer(t(lang, "edit_done", value=esc(name_uz if lang == "uz" else name_ru)), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+@router.message(EditService.price, F.text)
+async def save_service_price(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    price = parse_price(message.text)
+    if price is None:
+        await message.answer(t(lang, "as_bad_price"))
+        return
+    data = await state.get_data()
+    if not await db.update_service(data["service_id"], price=price):
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await message.answer(t(lang, "edit_done", value=fmt_amount(price)), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+@router.callback_query(F.data.startswith("escurrency:"))
+async def save_service_currency(call: CallbackQuery, state: FSMContext, db: Database):
+    _, service_id, currency = call.data.split(":")
+    lang = await db.get_lang(call.from_user.id)
+    await call.answer()
+    if not await db.update_service(int(service_id), currency=currency):
+        await call.message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+    else:
+        await call.message.answer(t(lang, "edit_done", value=CUR_NAME[currency][lang]), reply_markup=kb.admin_menu(lang))
+    await state.clear()
+
+
+# ============ Test buyruqlari (faqat DEBUG=1) ============
+@router.message(Command("demo_order"))
+async def demo_order(message: Message, db: Database, config: Config):
+    if not config.debug:
+        return
+    lang = await db.get_lang(message.from_user.id)
+    await db.create_demo_data()
+    await message.answer(t(lang, "demo_added"))
+
+
+@router.message(Command("demo_clear"))
+async def demo_clear(message: Message, db: Database, config: Config):
+    if not config.debug:
+        return
+    lang = await db.get_lang(message.from_user.id)
+    await db.clear_demo_data()
+    await message.answer(t(lang, "demo_cleared"))
