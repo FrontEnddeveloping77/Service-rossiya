@@ -157,12 +157,39 @@ def admin_customer_services_kb(
         )])
     for idx, item in enumerate(custom_services or []):
         mark = "✅ " if item.get("selected", True) else ""
+        if item.get("price") is None:
+            price_text = t(lang, "price_pending_short")
+        else:
+            price_text = f"{fmt_amount(item['price'])} {CUR_NAME[item['currency']][lang]}"
         rows.append([InlineKeyboardButton(
-            text=f"{mark}{item['name']} — {fmt_amount(item['price'])} {CUR_NAME[item['currency']][lang]}",
+            text=f"{mark}{item['name']} — {price_text}",
             callback_data=f"{prefix}custom:{idx}",
         )])
     rows.append([InlineKeyboardButton(text=t(lang, "btn_services_done"), callback_data=f"{prefix}svc_done")])
     rows.append([InlineKeyboardButton(text=t(lang, "btn_cancel_action"), callback_data=f"{prefix}svc_cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+PRESET_PRICES = (
+    100, 200, 300, 400, 500,
+    700, 800, 1000, 1500, 2000,
+    2500, 3000, 4000, 5000, 7000,
+    10000, 15000, 20000, 30000,
+)
+
+
+def price_presets_kb(lang: str, prefix: str) -> InlineKeyboardMarkup:
+    """19 ta tayyor narx tugmasi + 20-tugma ('O'zim yozaman')."""
+    cur = CUR_NAME["RUB"][lang]
+    buttons = [
+        InlineKeyboardButton(
+            text=f"{idx}. {fmt_amount(amount)} {cur}",
+            callback_data=f"{prefix}price:{amount}",
+        )
+        for idx, amount in enumerate(PRESET_PRICES, 1)
+    ]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([InlineKeyboardButton(text=t(lang, "btn_price_custom"), callback_data=f"{prefix}price:custom")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

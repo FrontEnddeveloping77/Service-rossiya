@@ -31,6 +31,7 @@ class AddCustomer(StatesGroup):
     car_plate = State()
     services = State()
     create_services = State()
+    create_custom_price = State()
 
 
 class WorkerAttendance(StatesGroup):
@@ -41,6 +42,7 @@ class WorkerAttendance(StatesGroup):
 class AdminAddCustomer(StatesGroup):
     car_plate = State()
     services = State()
+    custom_price = State()
 
 
 class PublicCustomer(StatesGroup):

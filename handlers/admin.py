@@ -16,12 +16,14 @@ from texts import CUR_NAME, t, variants
 from utils import (
     chunk_lines,
     esc,
+    find_next_unpriced_idx,
     fmt_amount,
     format_draft_services,
     normalize_phone,
     normalize_plate_key,
     parse_custom_services,
     parse_price,
+    parse_price_and_currency,
 )
 
 logger = logging.getLogger(__name__)
@@ -282,7 +284,7 @@ async def admin_toggle_custom_service(call: CallbackQuery, state: FSMContext, db
 @router.message(AdminAddCustomer.services, F.text)
 async def admin_add_custom_services_text(message: Message, state: FSMContext, bot: Bot, db: Database):
     lang = await db.get_lang(message.from_user.id)
-    parsed = parse_custom_services(message.text)
+    parsed = parse_custom_services(message.text, allow_unpriced=True)
     if not parsed:
         await message.answer(t(lang, "admin_custom_services_bad"))
         return
@@ -311,12 +313,39 @@ async def admin_add_custom_services_text(message: Message, state: FSMContext, bo
     await state.update_data(custom_services=custom_services, kb_msg_id=sent.message_id)
 
 
+async def _ask_next_admin_custom_price(message: Message, state: FSMContext, lang: str, custom_services: list, idx: int):
+    item = custom_services[idx]
+    await state.set_state(AdminAddCustomer.custom_price)
+    sent = await message.answer(
+        t(lang, "ask_custom_service_price", name=esc(item["name"])),
+        reply_markup=kb.price_presets_kb(lang, prefix="adc"),
+    )
+    await state.update_data(custom_services=custom_services, price_target_idx=idx, price_kb_msg_id=sent.message_id)
+
+
+async def _finalize_admin_car_order(message: Message, state: FSMContext, db: Database, lang: str, plate: str, selected: list, custom_services: list):
+    active_custom = [c for c in custom_services if c.get("selected", True)]
+    order = await db.create_admin_car_order(plate, selected, active_custom)
+    if not order:
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+        await state.clear()
+        return
+
+    service_lines = await format_draft_services(lang, db, selected, active_custom)
+    await message.answer(
+        t(lang, "admin_customer_added", plate=esc(plate), services="\n".join(service_lines)),
+        reply_markup=kb.admin_menu(lang),
+    )
+    await state.clear()
+
+
 @router.callback_query(AdminAddCustomer.services, F.data == "adcsvc_done")
 async def admin_finish_customer_service(call: CallbackQuery, state: FSMContext, db: Database):
     lang = await db.get_lang(call.from_user.id)
     data = await state.get_data()
     selected = list(data.get("selected_services", []))
-    active_custom = [c for c in data.get("custom_services", []) if c.get("selected", True)]
+    custom_services = list(data.get("custom_services", []))
+    active_custom = [c for c in custom_services if c.get("selected", True)]
     if not selected and not active_custom:
         await call.answer(t(lang, "customer_no_services"), show_alert=True)
         return
@@ -327,23 +356,92 @@ async def admin_finish_customer_service(call: CallbackQuery, state: FSMContext, 
         await state.clear()
         return
 
-    order = await db.create_admin_car_order(plate, selected, active_custom)
     await call.answer()
     try:
         await call.message.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:
         pass
-    if not order:
-        await call.message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+
+    next_idx = find_next_unpriced_idx(custom_services)
+    if next_idx is not None:
+        await _ask_next_admin_custom_price(call.message, state, lang, custom_services, next_idx)
+        return
+
+    await _finalize_admin_car_order(call.message, state, db, lang, plate, selected, custom_services)
+
+
+@router.callback_query(AdminAddCustomer.custom_price, F.data.startswith("adcprice:"))
+async def admin_pick_custom_price(call: CallbackQuery, state: FSMContext, db: Database):
+    lang = await db.get_lang(call.from_user.id)
+    value = call.data.split(":", 1)[1]
+    data = await state.get_data()
+    custom_services = list(data.get("custom_services", []))
+    idx = data.get("price_target_idx")
+    if idx is None or not 0 <= idx < len(custom_services):
+        await call.answer(t(lang, "edit_failed"), show_alert=True)
         await state.clear()
         return
 
-    service_lines = await format_draft_services(lang, db, selected, active_custom)
-    await call.message.answer(
-        t(lang, "admin_customer_added", plate=esc(plate), services="\n".join(service_lines)),
-        reply_markup=kb.admin_menu(lang),
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+
+    if value == "custom":
+        await state.update_data(price_kb_msg_id=None)
+        await call.message.answer(
+            t(lang, "ask_manual_service_price", name=esc(custom_services[idx]["name"])),
+            reply_markup=kb.cancel_kb(lang),
+        )
+        return
+
+    custom_services[idx] = {**custom_services[idx], "price": int(value), "currency": "RUB"}
+    next_idx = find_next_unpriced_idx(custom_services)
+    if next_idx is not None:
+        await _ask_next_admin_custom_price(call.message, state, lang, custom_services, next_idx)
+        return
+
+    await _finalize_admin_car_order(
+        call.message, state, db, lang, data["car_plate"], list(data.get("selected_services", [])), custom_services
     )
-    await state.clear()
+
+
+@router.message(AdminAddCustomer.custom_price, F.text)
+async def admin_manual_custom_price(message: Message, state: FSMContext, bot: Bot, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    parsed = parse_price_and_currency(message.text)
+    if parsed is None:
+        await message.answer(t(lang, "as_bad_price"))
+        return
+
+    price, currency = parsed
+    data = await state.get_data()
+    price_kb_msg_id = data.get("price_kb_msg_id")
+    if price_kb_msg_id:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=message.chat.id, message_id=price_kb_msg_id, reply_markup=None
+            )
+        except TelegramBadRequest:
+            pass
+
+    custom_services = list(data.get("custom_services", []))
+    idx = data.get("price_target_idx")
+    if idx is None or not 0 <= idx < len(custom_services):
+        await message.answer(t(lang, "edit_failed"), reply_markup=kb.admin_menu(lang))
+        await state.clear()
+        return
+
+    custom_services[idx] = {**custom_services[idx], "price": price, "currency": currency}
+    next_idx = find_next_unpriced_idx(custom_services)
+    if next_idx is not None:
+        await _ask_next_admin_custom_price(message, state, lang, custom_services, next_idx)
+        return
+
+    await _finalize_admin_car_order(
+        message, state, db, lang, data["car_plate"], list(data.get("selected_services", [])), custom_services
+    )
 
 
 @router.callback_query(F.data == "adcsvc_cancel")
@@ -386,19 +484,64 @@ async def as_name_ru(message: Message, state: FSMContext, db: Database):
     if not 2 <= len(name_ru) <= 80:
         await message.answer(t(lang, "as_bad_name"))
         return
-    await state.update_data(name_ru=name_ru)
     await state.set_state(AddService.price)
-    await message.answer(t(lang, "as_ask_price"))
+    sent = await message.answer(t(lang, "as_ask_price"), reply_markup=kb.price_presets_kb(lang, prefix="as"))
+    await state.update_data(name_ru=name_ru, price_kb_msg_id=sent.message_id)
+
+
+async def _save_new_service(bot: Bot, uid: int, state: FSMContext, db: Database, lang: str, price: int, currency: str) -> None:
+    data = await state.get_data()
+    service_id = await db.add_service(data["name_uz"], data["name_ru"], price, currency)
+    await state.clear()
+    if service_id is None:
+        await bot.send_message(
+            uid, t(lang, "as_duplicate", name=esc(data["name_uz"])), reply_markup=kb.admin_menu(lang)
+        )
+        return
+    display_name = data["name_ru"] if lang == "ru" else data["name_uz"]
+    await bot.send_message(
+        uid,
+        t(lang, "as_done", name=esc(display_name), price=fmt_amount(price), cur=CUR_NAME[currency][lang]),
+        reply_markup=kb.admin_menu(lang),
+    )
+
+
+@router.callback_query(AddService.price, F.data.startswith("asprice:"))
+async def as_price_preset(call: CallbackQuery, state: FSMContext, bot: Bot, db: Database):
+    uid = call.from_user.id
+    lang = await db.get_lang(uid)
+    value = call.data.split(":", 1)[1]
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+
+    if value == "custom":
+        await state.update_data(price_kb_msg_id=None)
+        await call.message.answer(t(lang, "as_ask_price_manual"), reply_markup=kb.cancel_kb(lang))
+        return
+
+    await _save_new_service(bot, uid, state, db, lang, int(value), "RUB")
 
 
 @router.message(AddService.price, F.text)
-async def as_price(message: Message, state: FSMContext, db: Database):
+async def as_price(message: Message, state: FSMContext, bot: Bot, db: Database):
     lang = await db.get_lang(message.from_user.id)
     price = parse_price(message.text)
     if price is None:
         await message.answer(t(lang, "as_bad_price"))
         return
-    await state.update_data(price=price)
+    data = await state.get_data()
+    price_kb_msg_id = data.get("price_kb_msg_id")
+    if price_kb_msg_id:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=message.chat.id, message_id=price_kb_msg_id, reply_markup=None
+            )
+        except TelegramBadRequest:
+            pass
+    await state.update_data(price=price, price_kb_msg_id=None)
     await state.set_state(AddService.currency)
     await message.answer(t(lang, "as_ask_currency"), reply_markup=kb.currency_kb(lang))
 
@@ -424,19 +567,7 @@ async def as_currency(call: CallbackQuery, state: FSMContext, bot: Bot, db: Data
     except TelegramBadRequest:
         pass
 
-    service_id = await db.add_service(data["name_uz"], data["name_ru"], data["price"], currency)
-    await state.clear()
-    if service_id is None:
-        await bot.send_message(
-            uid, t(lang, "as_duplicate", name=esc(data["name_uz"])), reply_markup=kb.admin_menu(lang)
-        )
-        return
-    display_name = data["name_ru"] if lang == "ru" else data["name_uz"]
-    await bot.send_message(
-        uid,
-        t(lang, "as_done", name=esc(display_name), price=fmt_amount(data["price"]), cur=CUR_NAME[currency][lang]),
-        reply_markup=kb.admin_menu(lang),
-    )
+    await _save_new_service(bot, uid, state, db, lang, data["price"], currency)
 
 
 # ============ Ro'yxatlar ============

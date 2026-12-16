@@ -1,7 +1,7 @@
 import html
 import re
 
-from texts import CUR_NAME
+from texts import CUR_NAME, t
 
 
 def esc(value) -> str:
@@ -55,7 +55,10 @@ async def format_draft_services(lang: str, db, selected_ids: list, custom_servic
             lines.append(f"• {esc(name)} — {fmt_amount(service['price'])} {CUR_NAME[service['currency']][lang]}")
     for item in custom_services:
         if item.get("selected", True):
-            lines.append(f"• {esc(item['name'])} — {fmt_amount(item['price'])} {CUR_NAME[item['currency']][lang]}")
+            if item.get("price") is None:
+                lines.append(f"• {esc(item['name'])} — {t(lang, 'price_pending_short')}")
+            else:
+                lines.append(f"• {esc(item['name'])} — {fmt_amount(item['price'])} {CUR_NAME[item['currency']][lang]}")
     return lines
 
 
@@ -91,8 +94,8 @@ _CUSTOM_SVC_RE = re.compile(
 _UZS_CURS = ("so", "som", "sum", "uzs", "сум")
 
 
-def parse_custom_services(raw: str):
-    """'kraskalash 500 rubl, tozalash 100 rubl' kabi matnni ishlar ro'yxatiga ajratadi."""
+def parse_custom_services(raw: str, allow_unpriced: bool = False):
+    """'kraskalash 500 rubl, tozalash 100 rubl' yoki faqat 'svarkalash, kraskalash' matnini ajratadi."""
     parts = [p.strip() for p in re.split(r"[,;\n]+", raw or "") if p.strip()]
     if not parts:
         return None
@@ -100,21 +103,49 @@ def parse_custom_services(raw: str):
     items = []
     for part in parts:
         m = _CUSTOM_SVC_RE.match(part)
-        if not m:
-            return None
-        name = " ".join(m.group("name").rstrip("-–—: ").split())
-        if not 2 <= len(name) <= 80:
-            return None
-        price = parse_price(m.group("price"))
-        if price is None:
-            return None
-        cur_raw = (m.group("cur") or "").casefold()
-        if any(cur_raw.startswith(prefix) for prefix in _UZS_CURS):
-            currency = "UZS"
+        if m:
+            name = " ".join(m.group("name").rstrip("-–—: ").split())
+            price = parse_price(m.group("price"))
+            if not 2 <= len(name) <= 80 or price is None:
+                return None
+            cur_raw = (m.group("cur") or "").casefold()
+            currency = "UZS" if any(cur_raw.startswith(prefix) for prefix in _UZS_CURS) else "RUB"
+            items.append({"name": name, "price": price, "currency": currency})
+        elif allow_unpriced:
+            name = " ".join(part.rstrip("-–—: ").split())
+            if not 2 <= len(name) <= 80 or name.isdigit():
+                return None
+            items.append({"name": name, "price": None, "currency": "RUB"})
         else:
-            currency = "RUB"
-        items.append({"name": name, "price": price, "currency": currency})
+            return None
     return items
+
+
+_MANUAL_PRICE_RE = re.compile(
+    r"^(?P<price>\d[\d\s_]*)(?:\s*(?P<cur>rubl|rub|руб\.?|рублей|рубля|₽|so['ʻʼ’`]?m|som|sum|uzs|сум(?:ов|а)?|р\.?|r))?\.?$",
+    re.IGNORECASE,
+)
+
+
+def parse_price_and_currency(raw: str):
+    """'1500' -> (1500, 'RUB'), '150 000 so'm' -> (150000, 'UZS'). Noto'g'ri bo'lsa None."""
+    m = _MANUAL_PRICE_RE.match((raw or "").strip())
+    if not m:
+        return None
+    price = parse_price(m.group("price"))
+    if price is None:
+        return None
+    cur_raw = (m.group("cur") or "").casefold()
+    currency = "UZS" if any(cur_raw.startswith(prefix) for prefix in _UZS_CURS) else "RUB"
+    return price, currency
+
+
+def find_next_unpriced_idx(custom_services: list):
+    """Narxi hali belgilanmagan birinchi faol qo'lda yozilgan xizmat indeksini qaytaradi."""
+    for idx, item in enumerate(custom_services):
+        if item.get("selected", True) and item.get("price") is None:
+            return idx
+    return None
 
 
 def chunk_lines(lines, limit: int = 3500):
