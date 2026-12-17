@@ -322,12 +322,15 @@ async def cancel_add_customer(message: Message, state: FSMContext, db: Database)
 
 
 @router.message(F.text.in_(variants("btn_worker_arrived")))
-async def worker_arrived_start(message: Message, state: FSMContext, db: Database):
+async def worker_arrived_start(message: Message, state: FSMContext, db: Database, config: Config):
     worker = await db.get_worker_by_tg(message.from_user.id)
     if not worker:
         return
     await state.clear()
     lang = await db.get_lang(message.from_user.id)
+    if await db.is_worker_at_work(worker["id"], config.tz):
+        await message.answer(t(lang, "worker_already_checked_in"), reply_markup=kb.worker_menu(lang))
+        return
     await state.set_state(WorkerAttendance.arrived_video)
     await message.answer(t(lang, "worker_arrived_ask_video"), reply_markup=kb.cancel_kb(lang))
 
@@ -349,6 +352,9 @@ async def worker_arrived_video(message: Message, state: FSMContext, bot: Bot, db
     lang = await db.get_lang(message.from_user.id)
     await state.clear()
     if not worker:
+        return
+    if await db.is_worker_at_work(worker["id"], config.tz):
+        await message.answer(t(lang, "worker_already_checked_in"), reply_markup=kb.worker_menu(lang))
         return
 
     arrived_utc = await db.record_worker_arrival(worker["id"])
@@ -373,12 +379,15 @@ async def worker_arrived_video(message: Message, state: FSMContext, bot: Bot, db
 
 
 @router.message(F.text.in_(variants("btn_worker_left")))
-async def worker_left_start(message: Message, state: FSMContext, db: Database):
+async def worker_left_start(message: Message, state: FSMContext, db: Database, config: Config):
     worker = await db.get_worker_by_tg(message.from_user.id)
     if not worker:
         return
     await state.clear()
     lang = await db.get_lang(message.from_user.id)
+    if not await db.is_worker_at_work(worker["id"], config.tz):
+        await message.answer(t(lang, "worker_left_need_check_in"), reply_markup=kb.worker_menu(lang))
+        return
     await state.set_state(WorkerAttendance.left_video)
     await message.answer(t(lang, "worker_left_ask_video"), reply_markup=kb.cancel_kb(lang))
 
@@ -389,6 +398,9 @@ async def worker_left_video(message: Message, state: FSMContext, bot: Bot, db: D
     lang = await db.get_lang(message.from_user.id)
     await state.clear()
     if not worker:
+        return
+    if not await db.is_worker_at_work(worker["id"], config.tz):
+        await message.answer(t(lang, "worker_left_need_check_in"), reply_markup=kb.worker_menu(lang))
         return
 
     shift_info = await db.record_worker_leave(worker["id"])
@@ -726,13 +738,32 @@ async def _finalize_worker_car_order(
     custom_services: list,
 ):
     active_custom = [c for c in custom_services if c.get("selected", True)]
-    order = await db.create_car_order(plate, selected, active_custom, worker_id=worker["id"])
+    order = await db.create_car_order(plate, selected, active_custom, worker_id=worker["id"], assign_items=False)
     if not order or not order.get("items"):
         await message.answer(t(lang, "edit_failed"), reply_markup=kb.worker_menu(lang))
         await state.clear()
         return
 
-    await _send_worker_started_and_notify(bot, db, config, message, worker, lang, plate, order["items"])
+    worker_items = await attach_display_names(db, order["items"], lang)
+    await message.answer(
+        t(lang, "admin_customer_added", plate=esc(plate), services=format_order_items_lines(worker_items, lang)),
+        reply_markup=kb.worker_menu(lang),
+    )
+
+    for admin_id in config.admin_ids:
+        admin_lang = await db.get_lang(admin_id)
+        admin_items = await attach_display_names(db, order["items"], admin_lang)
+        admin_text = t(
+            admin_lang,
+            "worker_added_car_admin_notice",
+            worker=esc(worker["full_name"]),
+            plate=esc(plate),
+            services=format_order_items_lines(admin_items, admin_lang),
+        )
+        try:
+            await bot.send_message(admin_id, admin_text)
+        except TelegramBadRequest:
+            logger.warning("Adminga ishchi mashina qo'shgani haqida xabar yuborilmadi: %s", admin_id)
     await state.clear()
 
 

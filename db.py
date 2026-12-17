@@ -352,6 +352,7 @@ class Database:
         service_ids: list,
         custom_services: list,
         worker_id: int | None = None,
+        assign_items: bool = True,
     ) -> dict:
         """Mashina buyurtmasini tayyor va qo'lda yozilgan xizmatlar bilan yaratadi."""
         items_to_insert = []
@@ -370,7 +371,8 @@ class Database:
         if not items_to_insert:
             return None
 
-        order_status = "in_progress" if worker_id is not None else "new"
+        item_worker_id = worker_id if assign_items else None
+        order_status = "in_progress" if item_worker_id is not None else "new"
         cur = await self._conn.execute(
             "INSERT INTO orders (customer_tg_id, car_plate, worker_id, status, created_at) "
             "VALUES (NULL, ?, ?, ?, ?)",
@@ -382,7 +384,7 @@ class Database:
             item_cur = await self._conn.execute(
                 "INSERT INTO order_items (order_id, service_id, worker_id, service_name, price, currency, qty, status) "
                 "VALUES (?, ?, ?, ?, ?, ?, 1, 'in_progress')",
-                (order_id, service_id, worker_id, service_name, price, currency),
+                (order_id, service_id, item_worker_id, service_name, price, currency),
             )
             created_items.append(await self._one("SELECT * FROM order_items WHERE id = ?", (item_cur.lastrowid,)))
         await self._conn.commit()
@@ -595,6 +597,7 @@ class Database:
         service_ids: list,
         custom_services: list,
         worker_id: int | None = None,
+        assign_items: bool = True,
     ) -> dict:
         """Mashina buyurtmasini tayyor va qo'lda yozilgan xizmatlar bilan yaratadi."""
         items_to_insert = []
@@ -613,7 +616,8 @@ class Database:
         if not items_to_insert:
             return None
 
-        order_status = "in_progress" if worker_id is not None else "new"
+        item_worker_id = worker_id if assign_items else None
+        order_status = "in_progress" if item_worker_id is not None else "new"
         cur = await self._conn.execute(
             "INSERT INTO orders (customer_tg_id, car_plate, worker_id, status, created_at) "
             "VALUES (NULL, ?, ?, ?, ?)",
@@ -625,7 +629,7 @@ class Database:
             item_cur = await self._conn.execute(
                 "INSERT INTO order_items (order_id, service_id, worker_id, service_name, price, currency, qty, status) "
                 "VALUES (?, ?, ?, ?, ?, ?, 1, 'in_progress')",
-                (order_id, service_id, worker_id, service_name, price, currency),
+                (order_id, service_id, item_worker_id, service_name, price, currency),
             )
             created_items.append(await self._one("SELECT * FROM order_items WHERE id = ?", (item_cur.lastrowid,)))
         await self._conn.commit()
@@ -934,7 +938,7 @@ class Database:
         old_order_ids = []
         for order in old_orders:
             old_order_ids.append(order["id"])
-            if order["status"] != "cancelled":
+            if order["status"] != "cancelled" and order["car_plate"]:
                 add_stat(to_local_date(order["created_at"]), arrived=1)
             if order["status"] == "done" and order["finished_at"]:
                 add_stat(to_local_date(order["finished_at"]), done=1)
@@ -1087,7 +1091,7 @@ class Database:
     async def report(self, start_utc: str, end_utc: str, tz=None) -> dict:
         arrived = await self._one(
             "SELECT COUNT(*) AS c FROM orders "
-            "WHERE created_at >= ? AND created_at < ? AND status != 'cancelled'",
+            "WHERE car_plate IS NOT NULL AND created_at >= ? AND created_at < ? AND status != 'cancelled'",
             (start_utc, end_utc),
         )
         done = await self._one(

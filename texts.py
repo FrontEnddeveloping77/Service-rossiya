@@ -98,6 +98,7 @@ TEXTS = {
         "worker_items_already_taken": "❗ Tanlangan xizmatlardan biri boshqa ishchi tomonidan olinib bo'lindi. Qolganlaridan tanlang.",
         "customer_added_worker": "✅ Ish boshlandi!\n\n🚗 Mashina: <b>{plate}</b>\n🧾 Men bajarayotgan xizmatlar:\n{services}",
         "customer_admin_notice": "🛠️ <b>Ishchi ish boshladi</b>\n\n👷 Ishchi: {worker}\n🚗 Mashina: <b>{plate}</b>\n🧾 Bajaradigan xizmatlari:\n{services}",
+        "worker_added_car_admin_notice": "🚗 <b>Ishchi yangi mashina qo'shdi</b>\n\n👷 Ishchi: {worker}\n🚗 Mashina: <b>{plate}</b>\n🧾 Xizmatlar:\n{services}",
         "customer_admin_notice_public": "🧾 <b>Yangi mijoz xizmat tanladi</b>\n\nMijoz: {customer}\nXizmatlar:\n{services}",
         "customer_service_ask": "Qaysi xizmatdan foydalanmoqchisiz? Bir nechta xizmatni tanlashingiz mumkin:",
         "customer_service_done": "✅ Tanlangan xizmatlar:\n{services}\n\n💰 <b>{totals}</b> pul olib kelishingiz so'raladi.\n\n📞 Telefon: +7 (909) 660-89-09\n📞 Telefon: +7 (916) 131-00-01\n📍 Manzil: Varshavskoe shosse, 170G\n\nSizni ishxonamizda kutamiz!",
@@ -149,6 +150,8 @@ TEXTS = {
         "worker_left_done_no_arrival": "👋 Ketganingiz tasdiqlandi ({time}). Adminga video xabaringiz yuborildi!",
         "worker_arrived_admin_notice": "🟢 <b>Ishchi ishxonaga keldi</b>\n\n👷 Ishchi: {worker}\n🔧 Kasbi: {specialty}\n📱 Telefon: +{phone}\n🕒 Vaqt: <b>{time}</b>\n\n🎥 Video xabari quyida 👇",
         "worker_must_check_in": "❗ Mashina tuzatish uchun avval «🟢 Men ishxonaga keldim» tugmasini bosib, dumaloq video xabar yuboring.",
+        "worker_left_need_check_in": "❗ Siz hali ishxonaga kelganingizni qayd etmagansiz. Avval «🟢 Men ishxonaga keldim» tugmasini bosib, dumaloq video xabar yuboring.",
+        "worker_already_checked_in": "ℹ️ Siz bugun allaqachon ishxonaga kelganingizni qayd etgansiz. Ketish uchun «🔴 Men ishxonadan ketdim» tugmasidan foydalaning.",
         "worker_left_admin_notice": (
             "🔴 <b>Ishchi ishxonadan ketdi</b>\n\n"
             "👷 Ishchi: {worker}\n"
@@ -283,6 +286,7 @@ TEXTS = {
         "worker_items_already_taken": "❗ Одна из выбранных услуг уже взята другим сотрудником. Выберите из оставшихся.",
         "customer_added_worker": "✅ Работа начата!\n\n🚗 Машина: <b>{plate}</b>\n🧾 Выбранные мной услуги:\n{services}",
         "customer_admin_notice": "🛠️ <b>Сотрудник начал работу</b>\n\n👷 Сотрудник: {worker}\n🚗 Машина: <b>{plate}</b>\n🧾 Выбранные услуги:\n{services}",
+        "worker_added_car_admin_notice": "🚗 <b>Сотрудник добавил новую машину</b>\n\n👷 Сотрудник: {worker}\n🚗 Машина: <b>{plate}</b>\n🧾 Услуги:\n{services}",
         "customer_admin_notice_public": "🧾 <b>Новый клиент выбрал услуги</b>\n\nКлиент: {customer}\nУслуги:\n{services}",
         "customer_service_ask": "Какие услуги вам нужны? Можно выбрать несколько:",
         "customer_service_done": "✅ Выбранные услуги:\n{services}\n\n💰 Просим Вас привести <b>{totals}</b>.\n\n📞 Телефон: +7 (909) 660-89-09\n📞 Телефон: +7 (916) 131-00-01\n📍 Адрес: Варшавское шоссе, 170G\n\nЖдём Вас в нашей мастерской!",
@@ -332,6 +336,8 @@ TEXTS = {
         "worker_left_done_no_arrival": "👋 Уход подтверждён ({time}). Ваше видеосообщение отправлено администратору!",
         "worker_arrived_admin_notice": "🟢 <b>Сотрудник пришёл в мастерскую</b>\n\n👷 Сотрудник: {worker}\n🔧 Специальность: {specialty}\n📱 Телефон: +{phone}\n🕒 Время: <b>{time}</b>\n\n🎥 Видеосообщение ниже 👇",
         "worker_must_check_in": "❗ Чтобы ремонтировать машину, сначала нажмите «🟢 Я пришёл в мастерскую» и отправьте круглое видеосообщение.",
+        "worker_left_need_check_in": "❗ Вы ещё не отметили приход в мастерскую. Сначала нажмите «🟢 Я пришёл в мастерскую» и отправьте круглое видеосообщение.",
+        "worker_already_checked_in": "ℹ️ Вы уже отметили приход сегодня. Чтобы отметить уход, используйте «🔴 Я ушёл из мастерской».",
         "worker_left_admin_notice": (
             "🔴 <b>Сотрудник ушёл из мастерской</b>\n\n"
             "👷 Сотрудник: {worker}\n"
