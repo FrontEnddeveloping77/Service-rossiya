@@ -126,6 +126,14 @@ TEXTS = {
             "🚗 Tuzatgan mashinalari: <b>{cars}</b> ta\n\n"
             "💰 Ustaxonaga keltirgan tushumi:\n{income}"
         ),
+        "scheduled_workers_month_title": "📆 <b>Oy yakuni: ishchilarning ishlari</b> — {month}",
+        "scheduled_worker_month_item": (
+            "👷‍♂️ <b>{name}</b> ({specialty})\n"
+            "   📅 Kelgan kunlari: <b>{days}</b> kun\n"
+            "   ⏱️ Ishlagan vaqti: <b>{worked}</b>\n"
+            "   🚗 Tuzatgan mashinalari: <b>{cars}</b> ta\n"
+            "   💰 Keltirgan tushumi: {income}"
+        ),
         "worker_active_empty": "Faol mashina yo'q.",
         "worker_active_title": "🛠️ <b>Faol mashinalar</b>",
         "worker_order_item": "🚗 Mashina: <b>{plate}</b>\n🧾 Xizmat: {service}",
@@ -297,6 +305,14 @@ TEXTS = {
             "⏱️ Отработано времени: <b>{worked}</b>\n"
             "🚗 Отремонтировано машин: <b>{cars}</b>\n\n"
             "💰 Принёс выручки в мастерскую:\n{income}"
+        ),
+        "scheduled_workers_month_title": "📆 <b>Итоги месяца: работа сотрудников</b> — {month}",
+        "scheduled_worker_month_item": (
+            "👷‍♂️ <b>{name}</b> ({specialty})\n"
+            "   📅 Выходов: <b>{days}</b> дн.\n"
+            "   ⏱️ Отработано: <b>{worked}</b>\n"
+            "   🚗 Отремонтировано машин: <b>{cars}</b>\n"
+            "   💰 Выручка: {income}"
         ),
         "worker_active_empty": "Активных машин нет.",
         "worker_active_title": "🛠️ <b>Активные машины</b>",

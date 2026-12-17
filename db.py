@@ -930,7 +930,10 @@ class Database:
                 (date_str, arrived, done, rub, uzs),
             )
 
+        month_start_date = today_start_local.strftime("%Y-%m-01")
         for (wid, date_str), (came, worked_seconds, cars_done, rub, uzs) in worker_delta.items():
+            if date_str < month_start_date:
+                continue
             await self._conn.execute(
                 "INSERT INTO worker_daily_stats "
                 "(worker_id, stat_date, came, worked_seconds, cars_done, rub_total, uzs_total) "
@@ -944,13 +947,22 @@ class Database:
                 (wid, date_str, came, worked_seconds, cars_done, rub, uzs),
             )
 
+        wds_cur = await self._conn.execute(
+            "DELETE FROM worker_daily_stats WHERE stat_date < ?",
+            (month_start_date,),
+        )
+
         for order_id in old_order_ids:
             await self._conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
 
         await self._conn.commit()
-        if shifts_deleted > 0 or old_order_ids:
+        if shifts_deleted > 0 or old_order_ids or wds_cur.rowcount > 0:
             await self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        return {"shifts_deleted": shifts_deleted, "orders_archived": len(old_order_ids)}
+        return {
+            "shifts_deleted": shifts_deleted,
+            "orders_archived": len(old_order_ids),
+            "worker_stats_cleared": wds_cur.rowcount,
+        }
 
     async def worker_month_stats(self, worker_id: int, start_utc: str, end_utc: str, tz) -> dict:
         """Ishchining joriy oydagi kelgan kunlari, ishlagan soati, mashinalar soni va keltirgan tushumi."""
