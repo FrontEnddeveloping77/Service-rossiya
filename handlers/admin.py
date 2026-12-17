@@ -6,12 +6,12 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import BaseFilter, Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 import keyboards as kb
 from config import Config
 from db import Database
-from states import AddService, AddWorker, AdminAddCustomer, EditOrder, EditService, EditWorker
+from states import AddService, AddWorker, AdminAddCustomer, AssignWorker, EditOrder, EditService, EditWorker
 from texts import CUR_NAME, t, variants
 from utils import (
     attach_display_names,
@@ -1322,3 +1322,309 @@ async def admin_edit_order_manual_add_price(message: Message, state: FSMContext,
         await _ask_next_admin_edit_add_price(message, state, lang, custom_services, next_idx)
         return
     await _finalize_admin_edit_add_items(message, state, db, lang, data, custom_services)
+
+
+# ============ Mashinaga usta biriktirish (Navbat / Ochered) ============
+@router.message(F.text.in_(variants("btn_assign_worker")))
+async def admin_assign_worker_queue(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    orders = await db.list_queued_cars()
+    if not orders:
+        await message.answer(t(lang, "assign_queue_empty"), reply_markup=kb.admin_menu(lang))
+        return
+    await message.answer(
+        t(lang, "assign_queue_title", n=len(orders)),
+        reply_markup=kb.assign_queue_kb(lang, orders),
+    )
+
+
+@router.callback_query(F.data == "asgback")
+async def admin_assign_back_to_queue(call: CallbackQuery, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(call.from_user.id)
+    orders = await db.list_queued_cars()
+    await call.answer()
+    if not orders:
+        try:
+            await call.message.edit_text(t(lang, "assign_queue_empty"))
+        except TelegramBadRequest:
+            await call.message.answer(t(lang, "assign_queue_empty"), reply_markup=kb.admin_menu(lang))
+        return
+    try:
+        await call.message.edit_text(
+            t(lang, "assign_queue_title", n=len(orders)),
+            reply_markup=kb.assign_queue_kb(lang, orders),
+        )
+    except TelegramBadRequest:
+        await call.message.answer(
+            t(lang, "assign_queue_title", n=len(orders)),
+            reply_markup=kb.assign_queue_kb(lang, orders),
+        )
+
+
+@router.callback_query(F.data.startswith("asgcar:"))
+async def admin_assign_select_car(call: CallbackQuery, state: FSMContext, db: Database):
+    order_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    order = await db.get_order(order_id)
+    if not order or order["status"] not in ("new", "in_progress"):
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        return
+
+    unassigned = await db.list_unassigned_order_items(order_id)
+    await call.answer()
+    if not unassigned:
+        all_items = await db.list_order_items(order_id)
+        workers = {w["id"]: w["full_name"] for w in await db.list_workers()}
+        localized_all = await attach_display_names(db, [it for it in all_items if it["status"] == "in_progress"], lang)
+        assigned_lines = [
+            f"• {esc(it['display_name'])} — 👷 {esc(workers.get(it['worker_id'], '-'))}"
+            for it in localized_all
+            if it.get("worker_id")
+        ]
+        back_kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=t(lang, "edit_order_back"), callback_data="asgback")
+        ]])
+        text = t(
+            lang,
+            "assign_no_unassigned_items",
+            plate=esc(order["car_plate"]),
+            assigned="\n".join(assigned_lines) or "• —",
+        )
+        try:
+            await call.message.edit_text(text, reply_markup=back_kb)
+        except TelegramBadRequest:
+            await call.message.answer(text, reply_markup=back_kb)
+        return
+
+    localized = await attach_display_names(db, unassigned, lang)
+    await state.set_state(AssignWorker.selecting_items)
+    await state.update_data(order_id=order_id, car_plate=order["car_plate"], selected_items=[])
+    text = t(lang, "assign_select_items", plate=esc(order["car_plate"]))
+    markup = kb.assign_items_kb(lang, order_id, localized, set())
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest:
+        await call.message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(AssignWorker.selecting_items, F.data.startswith("asgitem:"))
+async def admin_assign_toggle_item(call: CallbackQuery, state: FSMContext, db: Database):
+    _, order_id_str, item_id_str = call.data.split(":")
+    order_id, item_id = int(order_id_str), int(item_id_str)
+    lang = await db.get_lang(call.from_user.id)
+    data = await state.get_data()
+    if data.get("order_id") != order_id:
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        return
+
+    items = await db.list_unassigned_order_items(order_id)
+    available_ids = {it["id"] for it in items}
+    selected = {sid for sid in data.get("selected_items", []) if sid in available_ids}
+    if item_id in available_ids:
+        if item_id in selected:
+            selected.remove(item_id)
+        else:
+            selected.add(item_id)
+    await state.update_data(selected_items=list(selected))
+    localized = await attach_display_names(db, items, lang)
+    await call.answer()
+    await call.message.edit_reply_markup(
+        reply_markup=kb.assign_items_kb(lang, order_id, localized, selected)
+    )
+
+
+@router.callback_query(AssignWorker.selecting_items, F.data.startswith("asgnext:"))
+async def admin_assign_choose_worker(call: CallbackQuery, state: FSMContext, db: Database):
+    order_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    data = await state.get_data()
+    selected = list(data.get("selected_items", []))
+    if not selected:
+        await call.answer(t(lang, "assign_no_items_selected"), show_alert=True)
+        return
+    workers = await db.list_workers()
+    if not workers:
+        await call.answer(t(lang, "workers_empty"), show_alert=True)
+        return
+    await call.answer()
+    text = t(lang, "assign_select_worker", plate=esc(data.get("car_plate", "")))
+    markup = kb.assign_workers_kb(lang, order_id, workers)
+    try:
+        await call.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest:
+        await call.message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(AssignWorker.selecting_items, F.data.startswith("asgwrk:"))
+async def admin_assign_confirm_worker(call: CallbackQuery, state: FSMContext, bot: Bot, db: Database):
+    _, order_id_str, worker_id_str = call.data.split(":")
+    order_id, worker_id = int(order_id_str), int(worker_id_str)
+    lang = await db.get_lang(call.from_user.id)
+    data = await state.get_data()
+    selected = list(data.get("selected_items", []))
+    worker = await db.get_worker(worker_id)
+    order = await db.get_order(order_id)
+    if not worker or not order or not selected:
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        await state.clear()
+        return
+
+    assigned = await db.assign_order_items_to_worker(order_id, worker_id, selected)
+    if not assigned:
+        remaining = await db.list_unassigned_order_items(order_id)
+        if remaining:
+            localized = await attach_display_names(db, remaining, lang)
+            await state.update_data(selected_items=[])
+            await call.answer(t(lang, "edit_failed"), show_alert=True)
+            await call.message.edit_text(
+                t(lang, "assign_select_items", plate=esc(order["car_plate"])),
+                reply_markup=kb.assign_items_kb(lang, order_id, localized, set()),
+            )
+            return
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        await state.clear()
+        return
+
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+
+    plate = order["car_plate"]
+    admin_items = await attach_display_names(db, assigned, lang)
+    await call.message.answer(
+        t(
+            lang,
+            "assign_done_admin",
+            plate=esc(plate),
+            worker=esc(worker["full_name"]),
+            services=format_order_items_lines(admin_items, lang),
+        ),
+        reply_markup=kb.admin_menu(lang),
+    )
+
+    if worker.get("tg_id"):
+        w_lang = await db.get_lang(worker["tg_id"])
+        w_items = await attach_display_names(db, assigned, w_lang)
+        try:
+            await bot.send_message(
+                worker["tg_id"],
+                t(
+                    w_lang,
+                    "worker_assigned_notice",
+                    plate=esc(plate),
+                    services=format_order_items_lines(w_items, w_lang),
+                ),
+                reply_markup=kb.worker_assigned_items_kb(w_lang, w_items),
+            )
+        except TelegramAPIError:
+            logger.warning("Ustaga ish xabari yuborilmadi: %s", worker["tg_id"])
+    else:
+        await call.message.answer(t(lang, "assign_done_worker_not_linked"), reply_markup=kb.admin_menu(lang))
+
+    await state.clear()
+
+
+# ============ Ustalar tuzatayotgan mashinalar va tasdiqlash ============
+@router.message(F.text.in_(variants("btn_repairing_cars")))
+async def admin_repairing_cars(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    orders = await db.list_repairing_orders_with_items()
+    if not orders:
+        await message.answer(t(lang, "repairing_cars_empty"), reply_markup=kb.admin_menu(lang))
+        return
+    await message.answer(t(lang, "repairing_cars_title", n=len(orders)), reply_markup=kb.admin_menu(lang))
+    for order in orders:
+        items = await attach_display_names(db, order["repairing_items"], lang)
+        lines = []
+        for it in items:
+            badge = t(lang, "repairing_reported_badge" if it.get("worker_reported_done") else "repairing_in_progress_badge")
+            lines.append(
+                f"• {esc(it['display_name'])} ({fmt_amount(it['price'])} {CUR_NAME[it['currency']][lang]}) — "
+                f"👷 {esc(it['worker_name'])} [{badge}]"
+            )
+        await message.answer(
+            t(lang, "repairing_car_card", plate=esc(order["car_plate"]), lines="\n".join(lines)),
+            reply_markup=kb.admin_repairing_car_kb(lang, items),
+        )
+
+
+@router.callback_query(F.data.startswith("admdone:"))
+async def admin_confirm_item_done(call: CallbackQuery, bot: Bot, db: Database):
+    item_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    item = await db.confirm_order_item_done(item_id)
+
+    remaining_rows = []
+    if call.message and call.message.reply_markup:
+        target_cb = f"admdone:{item_id}"
+        for row in call.message.reply_markup.inline_keyboard:
+            new_row = [btn for btn in row if btn.callback_data != target_cb]
+            if new_row:
+                remaining_rows.append(new_row)
+    new_markup = InlineKeyboardMarkup(inline_keyboard=remaining_rows) if remaining_rows else None
+    try:
+        await call.message.edit_reply_markup(reply_markup=new_markup)
+    except TelegramBadRequest:
+        pass
+
+    if not item:
+        await call.answer(t(lang, "edit_not_found"), show_alert=True)
+        return
+
+    await call.answer()
+    admin_items = await attach_display_names(db, [item], lang)
+    service_name = admin_items[0]["display_name"]
+    worker_name = item.get("worker_name") or "-"
+
+    if item["completed_order"]:
+        totals = await db._all(
+            "SELECT currency, SUM(price) AS total FROM order_items WHERE order_id = ? GROUP BY currency",
+            (item["order_id"],),
+        )
+        totals_text = "\n".join(
+            f"   • <b>{fmt_amount(r['total'])}</b> {CUR_NAME[r['currency']][lang]}"
+            for r in totals
+        ) or "   • 0"
+        await call.message.answer(
+            t(
+                lang,
+                "admin_confirmed_car_completed",
+                plate=esc(item["car_plate"]),
+                worker=esc(worker_name),
+                service=esc(service_name),
+                totals=totals_text,
+            ),
+            reply_markup=kb.admin_menu(lang),
+        )
+    else:
+        await call.message.answer(
+            t(
+                lang,
+                "admin_confirmed_item_done",
+                plate=esc(item["car_plate"]),
+                worker=esc(worker_name),
+                service=esc(service_name),
+            ),
+            reply_markup=kb.admin_menu(lang),
+        )
+
+    if item.get("worker_tg_id"):
+        w_lang = await db.get_lang(item["worker_tg_id"])
+        w_items = await attach_display_names(db, [item], w_lang)
+        try:
+            await bot.send_message(
+                item["worker_tg_id"],
+                t(
+                    w_lang,
+                    "worker_admin_confirmed_notice",
+                    plate=esc(item["car_plate"]),
+                    service=esc(w_items[0]["display_name"]),
+                ),
+            )
+        except TelegramAPIError:
+            logger.warning("Ustaga tasdiq xabari yuborilmadi: %s", item["worker_tg_id"])

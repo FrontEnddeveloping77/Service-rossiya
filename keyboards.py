@@ -27,7 +27,8 @@ def contact_kb(lang: str) -> ReplyKeyboardMarkup:
 def admin_menu(lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text=t(lang, "btn_admin_add_customer")), KeyboardButton(text=t(lang, "btn_edit_orders"))],
+            [KeyboardButton(text=t(lang, "btn_admin_add_customer")), KeyboardButton(text=t(lang, "btn_assign_worker"))],
+            [KeyboardButton(text=t(lang, "btn_repairing_cars")), KeyboardButton(text=t(lang, "btn_edit_orders"))],
             [KeyboardButton(text=t(lang, "btn_report")), KeyboardButton(text=t(lang, "btn_worker_stats"))],
             [KeyboardButton(text=t(lang, "btn_month_report")), KeyboardButton(text=t(lang, "btn_all_report"))],
             [KeyboardButton(text=t(lang, "btn_workers")), KeyboardButton(text=t(lang, "btn_services"))],
@@ -40,7 +41,7 @@ def admin_menu(lang: str) -> ReplyKeyboardMarkup:
 
 
 def basic_menu(lang: str) -> ReplyKeyboardMarkup:
-    """Mijoz uchun asosiy menyu."""
+    """Oddiy foydalanuvchi uchun asosiy menyu."""
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=t(lang, "btn_lang"))]],
         resize_keyboard=True,
@@ -51,8 +52,6 @@ def worker_menu(lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=t(lang, "btn_worker_arrived")), KeyboardButton(text=t(lang, "btn_worker_left"))],
-            [KeyboardButton(text=t(lang, "btn_add_customer")), KeyboardButton(text=t(lang, "btn_worker_add_car"))],
-            [KeyboardButton(text=t(lang, "btn_active_orders")), KeyboardButton(text=t(lang, "btn_edit_orders"))],
             [KeyboardButton(text=t(lang, "btn_lang"))],
         ],
         resize_keyboard=True,
@@ -117,18 +116,6 @@ def confirm_delete_service_kb(lang: str, service_id: int) -> InlineKeyboardMarku
     ]])
 
 
-def public_customer_services_kb(lang: str, services: list, selected: set) -> InlineKeyboardMarkup:
-    rows = []
-    for service in services:
-        mark = "✅ " if service["id"] in selected else ""
-        service_name = service.get("name_ru") if lang == "ru" else service.get("name_uz")
-        service_name = service_name or service["name"]
-        text = f"{mark}{service_name} — {fmt_amount(service['price'])} {CUR_NAME[service['currency']][lang]}"
-        rows.append([InlineKeyboardButton(text=text, callback_data=f"pubsvc:{service['id']}")])
-    rows.append([InlineKeyboardButton(text=t(lang, "btn_services_done"), callback_data="pubsvc_done")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
 def worker_stats_select_kb(workers: list) -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton(
@@ -137,16 +124,6 @@ def worker_stats_select_kb(workers: list) -> InlineKeyboardMarkup:
         )]
         for worker in workers
     ]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def admin_worker_select_kb(lang: str, workers: list) -> InlineKeyboardMarkup:
-    rows = []
-    for worker in workers:
-        rows.append([InlineKeyboardButton(
-            text=f"{worker['full_name']} — {worker['specialty']}",
-            callback_data=f"amworker:{worker['id']}",
-        )])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -246,54 +223,78 @@ def edit_order_services_kb(lang: str, order_id: int, items: list, prefix: str) -
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def worker_order_services_kb(lang: str, items: list, selected: set) -> InlineKeyboardMarkup:
+def assign_queue_kb(lang: str, orders: list) -> InlineKeyboardMarkup:
     rows = []
-    for item in items:
-        mark = "✅ " if item["id"] in selected else ""
-        name = item.get("display_name") or item["service_name"]
-        text = f"{mark}{name} — {fmt_amount(item['price'])} {CUR_NAME[item['currency']][lang]}"
-        rows.append([InlineKeyboardButton(text=text, callback_data=f"custsvc:{item['id']}")])
-    rows.append([InlineKeyboardButton(text=t(lang, "btn_services_done"), callback_data="custsvc_done")])
-    rows.append([InlineKeyboardButton(text=t(lang, "btn_cancel_action"), callback_data="custsvc_cancel")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def worker_open_orders_kb(orders: list) -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(text=f"🚗 {order['car_plate']}", callback_data=f"pickopenorder:{order['id']}")]
-        for order in orders
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def worker_order_item_kb(lang: str, item_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=t(lang, "btn_complete_service"), callback_data=f"oi_done:{item_id}"),
-    ]])
-
-
-def worker_started_items_kb(lang: str, items: list) -> InlineKeyboardMarkup:
-    rows = []
-    for item in items:
-        name = item.get("display_name") or item["service_name"]
+    for idx, order in enumerate(orders, 1):
+        status_label = t(lang, "status_repairing" if order["is_repairing"] else "status_not_repairing")
         rows.append([InlineKeyboardButton(
-            text=t(lang, "btn_complete_named_service", service=name),
-            callback_data=f"oi_done:{item['id']}",
+            text=f"{idx}. {order['car_plate']} — {status_label}",
+            callback_data=f"asgcar:{order['id']}",
         )])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def customer_services_kb(lang: str, services: list, selected: set) -> InlineKeyboardMarkup:
+def assign_items_kb(lang: str, order_id: int, items: list, selected: set) -> InlineKeyboardMarkup:
     rows = []
-    for service in services:
-        mark = "✅ " if service["id"] in selected else ""
-        service_name = service.get("name_ru") if lang == "ru" else service.get("name_uz")
-        service_name = service_name or service["name"]
-        text = f"{mark}{service_name} — {fmt_amount(service['price'])} {CUR_NAME[service['currency']][lang]}"
-        rows.append([InlineKeyboardButton(text=text, callback_data=f"custsvc:{service['id']}")])
-    rows.append([InlineKeyboardButton(text=t(lang, "btn_services_done"), callback_data="custsvc_done")])
-    rows.append([InlineKeyboardButton(text=t(lang, "btn_cancel_action"), callback_data="custsvc_cancel")])
+    for item in items:
+        mark = "✅ " if item["id"] in selected else ""
+        name = item.get("display_name") or item["service_name"]
+        rows.append([InlineKeyboardButton(
+            text=f"{mark}{name} — {fmt_amount(item['price'])} {CUR_NAME[item['currency']][lang]}",
+            callback_data=f"asgitem:{order_id}:{item['id']}",
+        )])
+    rows.append([InlineKeyboardButton(text=t(lang, "btn_next_choose_worker"), callback_data=f"asgnext:{order_id}")])
+    rows.append([InlineKeyboardButton(text=t(lang, "edit_order_back"), callback_data="asgback")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def assign_workers_kb(lang: str, order_id: int, workers: list) -> InlineKeyboardMarkup:
+    rows = []
+    for worker in workers:
+        link_mark = "✅" if worker.get("tg_id") else "⏳"
+        rows.append([InlineKeyboardButton(
+            text=f"{link_mark} {worker['full_name']} — {worker['specialty']}",
+            callback_data=f"asgwrk:{order_id}:{worker['id']}",
+        )])
+    rows.append([InlineKeyboardButton(text=t(lang, "edit_order_back"), callback_data=f"asgcar:{order_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def worker_assigned_items_kb(lang: str, items: list) -> InlineKeyboardMarkup:
+    rows = []
+    for item in items:
+        name = item.get("display_name") or item["service_name"]
+        rows.append([InlineKeyboardButton(
+            text=t(lang, "btn_worker_finish_item", service=name),
+            callback_data=f"wfin:{item['id']}",
+        )])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_confirm_worker_done_kb(lang: str, item_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text=t(lang, "btn_admin_confirm_worker_done"),
+            callback_data=f"admdone:{item_id}",
+        )
+    ]])
+
+
+def admin_repairing_car_kb(lang: str, items: list) -> InlineKeyboardMarkup:
+    rows = []
+    for item in items:
+        name = item.get("display_name") or item["service_name"]
+        rows.append([InlineKeyboardButton(
+            text=t(lang, "btn_admin_confirm_item_short", worker=item["worker_name"], service=name),
+            callback_data=f"admdone:{item['id']}",
+        )])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_car_added_shortcut_kb(lang: str, order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=t(lang, "btn_assign_worker"), callback_data=f"asgcar:{order_id}"),
+    ]])
 
 
 def service_currency_kb(lang: str, service_id: int) -> InlineKeyboardMarkup:

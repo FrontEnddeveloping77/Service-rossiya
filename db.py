@@ -4,8 +4,6 @@ from datetime import datetime, timezone
 
 import aiosqlite
 
-from utils import normalize_plate_key
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     tg_id       INTEGER PRIMARY KEY,
@@ -51,17 +49,18 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 
 CREATE TABLE IF NOT EXISTS order_items (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    order_id      INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-    service_id    INTEGER REFERENCES services(id),
-    worker_id     INTEGER REFERENCES workers(id),
-    service_name  TEXT NOT NULL,
-    price         INTEGER NOT NULL,
-    currency      TEXT NOT NULL,
-    qty           INTEGER NOT NULL DEFAULT 1,
-    status        TEXT NOT NULL DEFAULT 'in_progress'
-                  CHECK (status IN ('in_progress', 'done')),
-    finished_at   TEXT
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id             INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    service_id           INTEGER REFERENCES services(id),
+    worker_id            INTEGER REFERENCES workers(id),
+    service_name         TEXT NOT NULL,
+    price                INTEGER NOT NULL,
+    currency             TEXT NOT NULL,
+    qty                  INTEGER NOT NULL DEFAULT 1,
+    status               TEXT NOT NULL DEFAULT 'in_progress'
+                         CHECK (status IN ('in_progress', 'done')),
+    worker_reported_done INTEGER NOT NULL DEFAULT 0,
+    finished_at          TEXT
 );
 
 -- Haqiqatda tushgan pul. Hisobotdagi "tushum" shu jadvaldan olinadi
@@ -143,6 +142,10 @@ class Database:
             await self._conn.execute("ALTER TABLE order_items ADD COLUMN status TEXT NOT NULL DEFAULT 'in_progress'")
         if "finished_at" not in item_existing:
             await self._conn.execute("ALTER TABLE order_items ADD COLUMN finished_at TEXT")
+        if "worker_reported_done" not in item_existing:
+            await self._conn.execute(
+                "ALTER TABLE order_items ADD COLUMN worker_reported_done INTEGER NOT NULL DEFAULT 0"
+            )
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -323,29 +326,7 @@ class Database:
         except sqlite3.IntegrityError:
             return False
 
-    # ---------- hisobot ----------
-    async def create_customer_order(self, worker_id: int, car_plate: str, service_ids: list) -> dict:
-        """Yangi mijoz buyurtmasini bir nechta xizmatlar bilan saqlaydi."""
-        if not service_ids:
-            return None
-        cur = await self._conn.execute(
-            "INSERT INTO orders (customer_tg_id, car_plate, worker_id, status, created_at) "
-            "VALUES (?, ?, ?, 'new', ?)",
-            (None, car_plate, worker_id, utcnow()),
-        )
-        order_id = cur.lastrowid
-        for service_id in service_ids:
-            service = await self.get_service(service_id)
-            if not service:
-                continue
-            await self._conn.execute(
-                "INSERT INTO order_items (order_id, service_id, worker_id, service_name, price, currency, qty, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, 1, 'in_progress')",
-                (order_id, service_id, worker_id, service.get("name_uz") or service["name"], service["price"], service["currency"]),
-            )
-        await self._conn.commit()
-        return await self._one("SELECT * FROM orders WHERE id = ?", (order_id,))
-
+    # ---------- mashinalar va ishlar ----------
     async def create_car_order(
         self,
         car_plate: str,
@@ -397,13 +378,18 @@ class Database:
         """Admin mashina qabul qilganda ishchisiz buyurtma va xizmatlarni yaratadi."""
         return await self.create_car_order(car_plate, service_ids, custom_services, worker_id=None)
 
-    async def list_open_orders(self):
-        """Hali ishchiga biriktirilmagan xizmati bor faol mashinalar ro'yxati."""
+    async def list_queued_cars(self):
+        """Faol mashinalarni navbat (ochered) tartibida qaytaradi (1-kelgan 1-chi)."""
         return await self._all(
-            "SELECT o.* FROM orders o "
+            "SELECT o.*, "
+            "EXISTS ("
+            "  SELECT 1 FROM order_items oi "
+            "  WHERE oi.order_id = o.id AND oi.worker_id IS NOT NULL AND oi.status = 'in_progress'"
+            ") AS is_repairing, "
+            "(SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id AND oi.worker_id IS NULL AND oi.status = 'in_progress') AS unassigned_count "
+            "FROM orders o "
             "WHERE o.car_plate IS NOT NULL AND o.status IN ('new', 'in_progress') "
-            "AND EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.worker_id IS NULL AND oi.status = 'in_progress') "
-            "ORDER BY o.id DESC LIMIT 20"
+            "ORDER BY o.created_at ASC, o.id ASC"
         )
 
     async def list_unassigned_order_items(self, order_id: int):
@@ -414,120 +400,77 @@ class Database:
             (order_id,),
         )
 
-    async def find_active_order_by_plate(self, car_plate: str):
-        """Faol buyurtmalardan raqam bo'yicha mashina va hali olinmagan xizmatlarni topadi."""
-        target = normalize_plate_key(car_plate)
-        if not target:
-            return None, []
-        active_orders = await self._all(
-            "SELECT * FROM orders "
-            "WHERE car_plate IS NOT NULL AND status IN ('new', 'in_progress') "
-            "ORDER BY id DESC"
-        )
-        matched_order = None
-        for order in active_orders:
-            if normalize_plate_key(order["car_plate"]) == target:
-                if matched_order is None:
-                    matched_order = order
-                items = await self.list_unassigned_order_items(order["id"])
-                if items:
-                    return order, items
-        return matched_order, []
-
-    async def claim_order_items(self, order_id: int, worker_id: int, item_ids: list) -> list:
-        """Ishchi tanlagan xizmatlarni unga biriktiradi va buyurtmani jarayonga o'tkazadi."""
-        claimed = []
+    async def assign_order_items_to_worker(self, order_id: int, worker_id: int, item_ids: list) -> list:
+        """Admin tanlagan ishlarni ustaga biriktiradi va buyurtmani 'in_progress' ga o'tkazadi."""
+        assigned = []
         for item_id in item_ids:
             cur = await self._conn.execute(
-                "UPDATE order_items SET worker_id = ? "
+                "UPDATE order_items SET worker_id = ?, worker_reported_done = 0 "
                 "WHERE id = ? AND order_id = ? AND worker_id IS NULL AND status = 'in_progress'",
                 (worker_id, item_id, order_id),
             )
             if cur.rowcount > 0:
                 row = await self._one("SELECT * FROM order_items WHERE id = ?", (item_id,))
                 if row:
-                    claimed.append(row)
-        if claimed:
+                    assigned.append(row)
+        if assigned:
             await self._conn.execute(
                 "UPDATE orders SET status = 'in_progress' WHERE id = ? AND status = 'new'",
                 (order_id,),
             )
         await self._conn.commit()
-        return claimed
+        return assigned
 
-    # ---------- ishchi keldi/ketdi ----------
-    async def is_worker_at_work(self, worker_id: int, tz) -> bool:
-        """Ishchi bugun ishxonaga kelganini va hali ketmaganini tekshiradi."""
-        today_start_utc = (
-            datetime.now(tz)
-            .replace(hour=0, minute=0, second=0, microsecond=0)
-            .astimezone(timezone.utc)
-            .strftime("%Y-%m-%d %H:%M:%S")
-        )
-        row = await self._one(
-            "SELECT 1 FROM worker_shifts "
-            "WHERE worker_id = ? AND arrived_at >= ? AND left_at IS NULL LIMIT 1",
-            (worker_id, today_start_utc),
-        )
-        return row is not None
-
-    async def record_worker_arrival(self, worker_id: int) -> str:
-        now = utcnow()
-        await self._conn.execute(
-            "INSERT INTO worker_shifts (worker_id, arrived_at) VALUES (?, ?)",
-            (worker_id, now),
-        )
-        await self._conn.commit()
-        return now
-
-    async def record_worker_leave(self, worker_id: int) -> dict:
-        now = utcnow()
-        shift = await self._one(
-            "SELECT * FROM worker_shifts WHERE worker_id = ? AND left_at IS NULL ORDER BY id DESC LIMIT 1",
-            (worker_id,),
-        )
-        if shift:
-            await self._conn.execute(
-                "UPDATE worker_shifts SET left_at = ? WHERE worker_id = ? AND left_at IS NULL",
-                (now, worker_id),
-            )
-            done_row = await self._one(
-                "SELECT COUNT(*) AS c FROM order_items "
-                "WHERE worker_id = ? AND status = 'done' AND finished_at >= ? AND finished_at <= ?",
-                (worker_id, shift["arrived_at"], now),
-            )
-        else:
-            done_row = await self._one(
-                "SELECT COUNT(*) AS c FROM order_items WHERE worker_id = ? AND status = 'done'",
-                (worker_id,),
-            )
-        active_row = await self._one(
-            "SELECT COUNT(*) AS c FROM order_items WHERE worker_id = ? AND status = 'in_progress'",
-            (worker_id,),
-        )
-        await self._conn.commit()
-        return {
-            "arrived_at": shift["arrived_at"] if shift else None,
-            "left_at": now,
-            "done_count": done_row["c"] if done_row else 0,
-            "active_count": active_row["c"] if active_row else 0,
-        }
-
-    async def list_worker_order_items(self, worker_id: int):
-        return await self._all(
-            "SELECT oi.*, o.car_plate, o.created_at AS order_created_at "
-            "FROM order_items oi JOIN orders o ON o.id = oi.order_id "
-            "WHERE oi.worker_id = ? AND oi.status = 'in_progress' "
-            "ORDER BY o.created_at DESC, oi.id",
-            (worker_id,),
-        )
-
-    async def complete_order_item(self, item_id: int, worker_id: int) -> dict:
+    async def mark_item_worker_reported_done(self, item_id: int, worker_id: int):
+        """Usta o'ziga biriktirilgan ishni tugatganini bildiradi (admin tasdiqlashi uchun)."""
         item = await self._one(
             "SELECT oi.*, o.car_plate FROM order_items oi "
             "JOIN orders o ON o.id = oi.order_id "
             "WHERE oi.id = ? AND oi.worker_id = ? AND oi.status = 'in_progress'",
             (item_id, worker_id),
+        )
+        if not item:
+            return None
+        if item.get("worker_reported_done"):
+            return {**item, "already_reported": True}
+        await self._conn.execute(
+            "UPDATE order_items SET worker_reported_done = 1 WHERE id = ?",
+            (item_id,),
+        )
+        await self._conn.commit()
+        return {**item, "worker_reported_done": 1, "already_reported": False}
+
+    async def list_repairing_orders_with_items(self):
+        """Hozir ustalar tuzatayotgan faol mashinalar va ulardagi biriktirilgan ishlarni qaytaradi."""
+        orders = await self._all(
+            "SELECT o.* FROM orders o "
+            "WHERE o.car_plate IS NOT NULL AND o.status IN ('new', 'in_progress') "
+            "AND EXISTS ("
+            "  SELECT 1 FROM order_items oi "
+            "  WHERE oi.order_id = o.id AND oi.worker_id IS NOT NULL AND oi.status = 'in_progress'"
+            ") "
+            "ORDER BY o.created_at ASC, o.id ASC"
+        )
+        for order in orders:
+            order["repairing_items"] = await self._all(
+                "SELECT oi.*, w.full_name AS worker_name, w.specialty AS worker_specialty "
+                "FROM order_items oi "
+                "JOIN workers w ON w.id = oi.worker_id "
+                "WHERE oi.order_id = ? AND oi.worker_id IS NOT NULL AND oi.status = 'in_progress' "
+                "ORDER BY oi.id",
+                (order["id"],),
+            )
+        return orders
+
+    async def confirm_order_item_done(self, item_id: int):
+        """Admin ustaning ishini tugatildi deb tasdiqlaydi; oxirgi ish bo'lsa mashinani ro'yxatdan chiqaradi."""
+        item = await self._one(
+            "SELECT oi.*, o.car_plate, w.full_name AS worker_name, w.tg_id AS worker_tg_id "
+            "FROM order_items oi "
+            "JOIN orders o ON o.id = oi.order_id "
+            "LEFT JOIN workers w ON w.id = oi.worker_id "
+            "WHERE oi.id = ? AND oi.status = 'in_progress'",
+            (item_id,),
         )
         if not item:
             return None
@@ -537,168 +480,38 @@ class Database:
             "UPDATE order_items SET status = 'done', finished_at = ? WHERE id = ?",
             (now, item_id),
         )
-
-        pending = await self._one(
-            "SELECT COUNT(*) AS c FROM order_items WHERE order_id = ? AND status = 'in_progress'",
-            (item["order_id"],),
-        )
-        completed_order = False
-        if pending["c"] == 0:
-            await self._conn.execute(
-                "UPDATE orders SET status = 'done', finished_at = ? WHERE id = ?",
-                (now, item["order_id"]),
-            )
-            existing = await self._one(
-                "SELECT id FROM payments WHERE order_id = ? LIMIT 1",
-                (item["order_id"],),
-            )
-            if not existing:
-                totals = await self._all(
-                    "SELECT currency, SUM(price) AS total FROM order_items "
-                    "WHERE order_id = ? GROUP BY currency",
-                    (item["order_id"],),
-                )
-                for total in totals:
-                    await self._conn.execute(
-                        "INSERT INTO payments (order_id, amount, currency, created_at) VALUES (?, ?, ?, ?)",
-                        (item["order_id"], total["total"], total["currency"], now),
-                    )
-            completed_order = True
-
+        completed_order = await self._finalize_order_if_all_done(item["order_id"], now)
         await self._conn.commit()
         item["completed_order"] = completed_order
         return item
 
-    async def create_public_customer_order(self, customer_tg_id: int, service_ids: list) -> dict:
-        """Oddiy mijozning tanlangan xizmatlari bilan yangi buyurtma yaratadi."""
-        if not service_ids:
-            return None
-        cur = await self._conn.execute(
-            "INSERT INTO orders (customer_tg_id, car_plate, worker_id, status, created_at) "
-            "VALUES (?, NULL, NULL, 'new', ?)",
-            (customer_tg_id, utcnow()),
-        )
-        order_id = cur.lastrowid
-        for service_id in service_ids:
-            service = await self.get_service(service_id)
-            if not service:
-                continue
-            await self._conn.execute(
-                "INSERT INTO order_items (order_id, service_id, service_name, price, currency, qty) "
-                "VALUES (?, ?, ?, ?, ?, 1)",
-                (order_id, service_id, service["name"], service["price"], service["currency"]),
-            )
-        await self._conn.commit()
-        return await self._one("SELECT * FROM orders WHERE id = ?", (order_id,))
-
-    async def create_car_order(
-        self,
-        car_plate: str,
-        service_ids: list,
-        custom_services: list,
-        worker_id: int | None = None,
-        assign_items: bool = True,
-    ) -> dict:
-        """Mashina buyurtmasini tayyor va qo'lda yozilgan xizmatlar bilan yaratadi."""
-        items_to_insert = []
-        for service_id in service_ids:
-            service = await self.get_service(service_id)
-            if service:
-                items_to_insert.append((
-                    service_id,
-                    service.get("name_uz") or service["name"],
-                    service["price"],
-                    service["currency"],
-                ))
-        for custom in custom_services:
-            items_to_insert.append((None, custom["name"], custom["price"], custom["currency"]))
-
-        if not items_to_insert:
-            return None
-
-        item_worker_id = worker_id if assign_items else None
-        order_status = "in_progress" if item_worker_id is not None else "new"
-        cur = await self._conn.execute(
-            "INSERT INTO orders (customer_tg_id, car_plate, worker_id, status, created_at) "
-            "VALUES (NULL, ?, ?, ?, ?)",
-            (car_plate, worker_id, order_status, utcnow()),
-        )
-        order_id = cur.lastrowid
-        created_items = []
-        for service_id, service_name, price, currency in items_to_insert:
-            item_cur = await self._conn.execute(
-                "INSERT INTO order_items (order_id, service_id, worker_id, service_name, price, currency, qty, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, 1, 'in_progress')",
-                (order_id, service_id, item_worker_id, service_name, price, currency),
-            )
-            created_items.append(await self._one("SELECT * FROM order_items WHERE id = ?", (item_cur.lastrowid,)))
-        await self._conn.commit()
-        order = await self._one("SELECT * FROM orders WHERE id = ?", (order_id,))
-        if order:
-            order["items"] = [it for it in created_items if it]
-        return order
-
-    async def create_admin_car_order(self, car_plate: str, service_ids: list, custom_services: list) -> dict:
-        """Admin mashina qabul qilganda ishchisiz buyurtma va xizmatlarni yaratadi."""
-        return await self.create_car_order(car_plate, service_ids, custom_services, worker_id=None)
-
-    async def list_open_orders(self):
-        """Hali ishchiga biriktirilmagan xizmati bor faol mashinalar ro'yxati."""
-        return await self._all(
-            "SELECT o.* FROM orders o "
-            "WHERE o.car_plate IS NOT NULL AND o.status IN ('new', 'in_progress') "
-            "AND EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.worker_id IS NULL AND oi.status = 'in_progress') "
-            "ORDER BY o.id DESC LIMIT 20"
-        )
-
-    async def list_unassigned_order_items(self, order_id: int):
-        return await self._all(
-            "SELECT * FROM order_items "
-            "WHERE order_id = ? AND worker_id IS NULL AND status = 'in_progress' "
-            "ORDER BY id",
+    async def _finalize_order_if_all_done(self, order_id: int, now: str) -> bool:
+        pending = await self._one(
+            "SELECT COUNT(*) AS c FROM order_items WHERE order_id = ? AND status = 'in_progress'",
             (order_id,),
         )
-
-    async def find_active_order_by_plate(self, car_plate: str):
-        """Faol buyurtmalardan raqam bo'yicha mashina va hali olinmagan xizmatlarni topadi."""
-        target = normalize_plate_key(car_plate)
-        if not target:
-            return None, []
-        active_orders = await self._all(
-            "SELECT * FROM orders "
-            "WHERE car_plate IS NOT NULL AND status IN ('new', 'in_progress') "
-            "ORDER BY id DESC"
+        if not pending or pending["c"] > 0:
+            return False
+        await self._conn.execute(
+            "UPDATE orders SET status = 'done', finished_at = ? WHERE id = ?",
+            (now, order_id),
         )
-        matched_order = None
-        for order in active_orders:
-            if normalize_plate_key(order["car_plate"]) == target:
-                if matched_order is None:
-                    matched_order = order
-                items = await self.list_unassigned_order_items(order["id"])
-                if items:
-                    return order, items
-        return matched_order, []
-
-    async def claim_order_items(self, order_id: int, worker_id: int, item_ids: list) -> list:
-        """Ishchi tanlagan xizmatlarni unga biriktiradi va buyurtmani jarayonga o'tkazadi."""
-        claimed = []
-        for item_id in item_ids:
-            cur = await self._conn.execute(
-                "UPDATE order_items SET worker_id = ? "
-                "WHERE id = ? AND order_id = ? AND worker_id IS NULL AND status = 'in_progress'",
-                (worker_id, item_id, order_id),
-            )
-            if cur.rowcount > 0:
-                row = await self._one("SELECT * FROM order_items WHERE id = ?", (item_id,))
-                if row:
-                    claimed.append(row)
-        if claimed:
-            await self._conn.execute(
-                "UPDATE orders SET status = 'in_progress' WHERE id = ? AND status = 'new'",
+        existing = await self._one(
+            "SELECT id FROM payments WHERE order_id = ? LIMIT 1",
+            (order_id,),
+        )
+        if not existing:
+            totals = await self._all(
+                "SELECT currency, SUM(price) AS total FROM order_items "
+                "WHERE order_id = ? GROUP BY currency",
                 (order_id,),
             )
-        await self._conn.commit()
-        return claimed
+            for total in totals:
+                await self._conn.execute(
+                    "INSERT INTO payments (order_id, amount, currency, created_at) VALUES (?, ?, ?, ?)",
+                    (order_id, total["total"], total["currency"], now),
+                )
+        return True
 
     # ---------- ishchi keldi/ketdi ----------
     async def is_worker_at_work(self, worker_id: int, tz) -> bool:
@@ -761,28 +574,8 @@ class Database:
     async def list_active_orders(self):
         return await self._all(
             "SELECT * FROM orders WHERE car_plate IS NOT NULL AND status IN ('new', 'in_progress') "
-            "ORDER BY id DESC"
+            "ORDER BY created_at ASC, id ASC"
         )
-
-    async def list_worker_editable_orders(self, worker_id: int):
-        return await self._all(
-            "SELECT * FROM orders o "
-            "WHERE o.car_plate IS NOT NULL AND o.status IN ('new', 'in_progress') "
-            "AND (o.worker_id = ? OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.worker_id = ?)) "
-            "AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.worker_id IS NOT NULL AND oi.worker_id != ?) "
-            "ORDER BY o.id DESC",
-            (worker_id, worker_id, worker_id),
-        )
-
-    async def can_worker_edit_order(self, order_id: int, worker_id: int) -> bool:
-        row = await self._one(
-            "SELECT o.id FROM orders o "
-            "WHERE o.id = ? AND o.car_plate IS NOT NULL AND o.status IN ('new', 'in_progress') "
-            "AND (o.worker_id = ? OR EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.worker_id = ?)) "
-            "AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.worker_id IS NOT NULL AND oi.worker_id != ?)",
-            (order_id, worker_id, worker_id, worker_id),
-        )
-        return row is not None
 
     async def get_order(self, order_id: int):
         return await self._one("SELECT * FROM orders WHERE id = ?", (order_id,))
@@ -825,6 +618,7 @@ class Database:
         if cnt and cnt["c"] <= 1:
             return "last"
         await self._conn.execute("DELETE FROM order_items WHERE id = ?", (item_id,))
+        await self._finalize_order_if_all_done(order_id, utcnow())
         await self._conn.commit()
         return "ok"
 
