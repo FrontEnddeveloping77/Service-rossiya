@@ -276,6 +276,16 @@ async def finish_public_service(call: CallbackQuery, state: FSMContext, db: Data
     await state.clear()
 
 
+async def _send_worker_started_and_notify(
+    bot: Bot,
+    db: Database,
+    config: Config,
+    message: Message,
+    worker: dict,
+    lang: str,
+    plate: str,
+    items: list,
+) -> None:
     worker_items = await attach_display_names(db, items, lang)
     await message.answer(t(lang, "worker_active_title"), reply_markup=kb.worker_menu(lang))
     await message.answer(
