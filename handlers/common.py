@@ -21,6 +21,7 @@ from utils import (
     find_next_unpriced_idx,
     fmt_amount,
     format_draft_services,
+    format_duration_seconds,
     format_order_items_lines,
     normalize_phone,
     normalize_plate_key,
@@ -82,10 +83,11 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot, db: Database,
     uid = message.from_user.id
     await db.upsert_user(uid, message.from_user.first_name or "")
     user = await db.get_user(uid)
-    if not user["lang"]:
-        await message.answer(CHOOSE_LANG, reply_markup=kb.lang_kb())
-        return
-    await send_home(bot, db, config, uid, user["lang"])
+    lang = user["lang"] if user and user["lang"] in LANGS else None
+    if not lang:
+        lang = "ru"
+        await db.set_lang(uid, lang, message.from_user.first_name or "")
+    await send_home(bot, db, config, uid, lang)
 
 
 @router.message(Command("id"))
@@ -320,12 +322,7 @@ async def worker_arrived_start(message: Message, state: FSMContext, db: Database
 def _format_shift_duration(arrived_utc: str, left_utc: str, lang: str) -> str:
     arrived_dt = datetime.strptime(arrived_utc, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     left_dt = datetime.strptime(left_utc, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    total_seconds = max(0, int((left_dt - arrived_dt).total_seconds()))
-    hours, rem = divmod(total_seconds, 3600)
-    minutes, seconds = divmod(rem, 60)
-    if lang == "ru":
-        return f"{hours} ч {minutes} мин {seconds} сек"
-    return f"{hours} soat {minutes} daqiqa {seconds} soniya"
+    return format_duration_seconds(int((left_dt - arrived_dt).total_seconds()), lang)
 
 
 def _fmt_local_utc_str(utc_str: str, tz) -> str:

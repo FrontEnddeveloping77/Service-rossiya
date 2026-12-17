@@ -17,6 +17,7 @@ TEXTS = {
         "btn_add_worker": "👷 Ishchi qo'shish",
         "btn_add_service": "🧾 Ish qo'shish",
         "btn_workers": "👥 Ishchilar",
+        "btn_worker_stats": "👷‍♂️ Ishchilarning ishlari",
         "btn_services": "📋 Ishlar ro'yxati",
         "btn_edit_workers": "✏️ Ishchilarni tahrirlash",
         "btn_edit_services": "✏️ Ishlarni tahrirlash",
@@ -115,6 +116,16 @@ TEXTS = {
         "scheduled_report_title": "🌙 <b>Kundalik hisobot</b> — {date}",
         "report_month_title": "📅 <b>Oylik hisobot</b> — {month}",
         "report_all_title": "📈 <b>Umumiy hisobot</b>",
+        "worker_stats_select": "👷‍♂️ Oylik ko'rsatkichini ko'rish uchun ishchini tanlang:",
+        "worker_stats_card": (
+            "👷‍♂️ <b>Ishchi oylik hisoboti</b> — {month}\n\n"
+            "👤 Ishchi: <b>{name}</b>\n"
+            "🔧 Kasbi: {specialty}\n\n"
+            "📅 Ishga kelgan kunlari: <b>{days}</b> kun\n"
+            "⏱️ Jami ishlagan vaqti: <b>{worked}</b>\n"
+            "🚗 Tuzatgan mashinalari: <b>{cars}</b> ta\n\n"
+            "💰 Ustaxonaga keltirgan tushumi:\n{income}"
+        ),
         "worker_active_empty": "Faol mashina yo'q.",
         "worker_active_title": "🛠️ <b>Faol mashinalar</b>",
         "worker_order_item": "🚗 Mashina: <b>{plate}</b>\n🧾 Xizmat: {service}",
@@ -180,6 +191,7 @@ TEXTS = {
         "btn_add_worker": "👷 Добавить сотрудника",
         "btn_add_service": "🧾 Добавить услугу",
         "btn_workers": "👥 Сотрудники",
+        "btn_worker_stats": "👷‍♂️ Работа сотрудников",
         "btn_services": "📋 Список услуг",
         "btn_edit_workers": "✏️ Редактировать сотрудников",
         "btn_edit_services": "✏️ Редактировать услуги",
@@ -276,6 +288,16 @@ TEXTS = {
         "scheduled_report_title": "🌙 <b>Ежедневный отчёт</b> — {date}",
         "report_month_title": "📅 <b>Месячный отчёт</b> — {month}",
         "report_all_title": "📈 <b>Общий отчёт</b>",
+        "worker_stats_select": "👷‍♂️ Выберите сотрудника для просмотра отчёта за этот месяц:",
+        "worker_stats_card": (
+            "👷‍♂️ <b>Отчёт по сотруднику за месяц</b> — {month}\n\n"
+            "👤 Сотрудник: <b>{name}</b>\n"
+            "🔧 Специальность: {specialty}\n\n"
+            "📅 Выходов на работу: <b>{days}</b> дн.\n"
+            "⏱️ Отработано времени: <b>{worked}</b>\n"
+            "🚗 Отремонтировано машин: <b>{cars}</b>\n\n"
+            "💰 Принёс выручки в мастерскую:\n{income}"
+        ),
         "worker_active_empty": "Активных машин нет.",
         "worker_active_title": "🛠️ <b>Активные машины</b>",
         "worker_order_item": "🚗 Машина: <b>{plate}</b>\n🧾 Услуга: {service}",

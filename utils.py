@@ -174,6 +174,15 @@ def find_next_unpriced_idx(custom_services: list):
     return None
 
 
+def format_duration_seconds(total_seconds: int, lang: str) -> str:
+    total_seconds = max(0, int(total_seconds))
+    hours, rem = divmod(total_seconds, 3600)
+    minutes, seconds = divmod(rem, 60)
+    if lang == "ru":
+        return f"{hours} ч {minutes} мин {seconds} сек"
+    return f"{hours} soat {minutes} daqiqa {seconds} soniya"
+
+
 def chunk_lines(lines, limit: int = 3500):
     """Uzun ro'yxatni Telegram limiti (4096 belgi) dan oshmaydigan bo'laklarga bo'ladi."""
     chunks, current, size = [], [], 0

@@ -27,12 +27,12 @@ def contact_kb(lang: str) -> ReplyKeyboardMarkup:
 def admin_menu(lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text=t(lang, "btn_report"))],
-            [KeyboardButton(text=t(lang, "btn_add_worker")), KeyboardButton(text=t(lang, "btn_add_service"))],
-            [KeyboardButton(text=t(lang, "btn_workers")), KeyboardButton(text=t(lang, "btn_services"))],
-            [KeyboardButton(text=t(lang, "btn_edit_workers")), KeyboardButton(text=t(lang, "btn_edit_services"))],
-            [KeyboardButton(text=t(lang, "btn_month_report")), KeyboardButton(text=t(lang, "btn_all_report"))],
             [KeyboardButton(text=t(lang, "btn_admin_add_customer")), KeyboardButton(text=t(lang, "btn_edit_orders"))],
+            [KeyboardButton(text=t(lang, "btn_report")), KeyboardButton(text=t(lang, "btn_worker_stats"))],
+            [KeyboardButton(text=t(lang, "btn_month_report")), KeyboardButton(text=t(lang, "btn_all_report"))],
+            [KeyboardButton(text=t(lang, "btn_workers")), KeyboardButton(text=t(lang, "btn_services"))],
+            [KeyboardButton(text=t(lang, "btn_add_worker")), KeyboardButton(text=t(lang, "btn_add_service"))],
+            [KeyboardButton(text=t(lang, "btn_edit_workers")), KeyboardButton(text=t(lang, "btn_edit_services"))],
             [KeyboardButton(text=t(lang, "btn_lang"))],
         ],
         resize_keyboard=True,
@@ -126,6 +126,17 @@ def public_customer_services_kb(lang: str, services: list, selected: set) -> Inl
         text = f"{mark}{service_name} — {fmt_amount(service['price'])} {CUR_NAME[service['currency']][lang]}"
         rows.append([InlineKeyboardButton(text=text, callback_data=f"pubsvc:{service['id']}")])
     rows.append([InlineKeyboardButton(text=t(lang, "btn_services_done"), callback_data="pubsvc_done")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def worker_stats_select_kb(workers: list) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(
+            text=f"{worker['full_name']} — {worker['specialty']}",
+            callback_data=f"wstat:{worker['id']}",
+        )]
+        for worker in workers
+    ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

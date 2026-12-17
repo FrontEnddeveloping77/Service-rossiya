@@ -20,6 +20,7 @@ from utils import (
     find_next_unpriced_idx,
     fmt_amount,
     format_draft_services,
+    format_duration_seconds,
     format_order_items_lines,
     normalize_phone,
     normalize_plate_key,
@@ -135,6 +136,64 @@ async def all_report(message: Message, state: FSMContext, db: Database):
     await message.answer(text, reply_markup=kb.admin_menu(lang))
 
 
+# ============ Ishchilarning oylik ishlari ============
+@router.message(F.text.in_(variants("btn_worker_stats")))
+async def worker_stats_menu(message: Message, state: FSMContext, db: Database):
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    workers = await db.list_workers()
+    if not workers:
+        await message.answer(t(lang, "workers_empty"), reply_markup=kb.admin_menu(lang))
+        return
+    await message.answer(
+        t(lang, "worker_stats_select"),
+        reply_markup=kb.worker_stats_select_kb(workers),
+    )
+
+
+@router.callback_query(F.data.startswith("wstat:"))
+async def worker_stats_detail(call: CallbackQuery, db: Database, config: Config):
+    worker_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    worker = await db.get_worker(worker_id)
+    await call.answer()
+    if not worker:
+        await call.message.answer(t(lang, "edit_not_found"), reply_markup=kb.admin_menu(lang))
+        return
+
+    now_local = datetime.now(config.tz)
+    start_local = now_local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end_local = (start_local + timedelta(days=32)).replace(day=1)
+    fmt = "%Y-%m-%d %H:%M:%S"
+    stats = await db.worker_month_stats(
+        worker_id,
+        start_local.astimezone(timezone.utc).strftime(fmt),
+        end_local.astimezone(timezone.utc).strftime(fmt),
+        config.tz,
+    )
+    income = "\n".join(
+        f"   • <b>{fmt_amount(r['total'])}</b> {CUR_NAME[r['currency']][lang]}"
+        for r in stats["income"]
+    )
+    if not income:
+        income = "   • 0"
+
+    await call.message.answer(
+        t(
+            lang,
+            "worker_stats_card",
+            month=now_local.strftime("%m.%Y"),
+            name=esc(worker["full_name"]),
+            specialty=esc(worker["specialty"]),
+            days=stats["days_came"],
+            worked=format_duration_seconds(stats["worked_seconds"], lang),
+            cars=stats["cars_done"],
+            income=income,
+        ),
+        reply_markup=kb.admin_menu(lang),
+    )
+
+
 # ============ Ishchi qo'shish ============
 @router.message(F.text.in_(variants("btn_add_worker")))
 async def add_worker_start(message: Message, state: FSMContext, db: Database):
@@ -186,7 +245,7 @@ async def _save_worker(message: Message, state: FSMContext, bot: Bot, db: Databa
     user = await db.find_user_by_phone(phone)
     if user and await db.link_worker_tg(worker_id, user["tg_id"]):
         linked = True
-        user_lang = user["lang"] or "uz"
+        user_lang = user["lang"] or "ru"
         try:
             await bot.send_message(
                 user["tg_id"],

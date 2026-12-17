@@ -88,6 +88,17 @@ CREATE TABLE IF NOT EXISTS daily_stats (
     uzs_total   INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS worker_daily_stats (
+    worker_id      INTEGER NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+    stat_date      TEXT NOT NULL,
+    came           INTEGER NOT NULL DEFAULT 0,
+    worked_seconds INTEGER NOT NULL DEFAULT 0,
+    cars_done      INTEGER NOT NULL DEFAULT 0,
+    rub_total      INTEGER NOT NULL DEFAULT 0,
+    uzs_total      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (worker_id, stat_date)
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_created   ON orders(created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_finished  ON orders(finished_at);
 CREATE INDEX IF NOT EXISTS idx_payments_created ON payments(created_at);
@@ -157,7 +168,7 @@ class Database:
 
     async def get_lang(self, tg_id: int) -> str:
         user = await self.get_user(tg_id)
-        return user["lang"] if user and user["lang"] in ("uz", "ru") else "uz"
+        return user["lang"] if user and user["lang"] in ("uz", "ru") else "ru"
 
     async def upsert_user(self, tg_id: int, first_name: str) -> None:
         await self._conn.execute(
@@ -819,6 +830,36 @@ class Database:
             dt = datetime.strptime(utc_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
             return dt.astimezone(tz).strftime("%Y-%m-%d")
 
+        old_shifts = await self._all(
+            "SELECT * FROM worker_shifts WHERE arrived_at < ?",
+            (today_start_utc,),
+        )
+        worker_delta = {}
+
+        def add_worker_stat(
+            worker_id: int,
+            date_str: str,
+            came: int = 0,
+            worked_seconds: int = 0,
+            cars_done: int = 0,
+            rub: int = 0,
+            uzs: int = 0,
+        ) -> None:
+            entry = worker_delta.setdefault((worker_id, date_str), [0, 0, 0, 0, 0])
+            entry[0] = max(entry[0], came)
+            entry[1] += worked_seconds
+            entry[2] += cars_done
+            entry[3] += rub
+            entry[4] += uzs
+
+        for shift in old_shifts:
+            secs = 0
+            if shift["left_at"]:
+                a_dt = datetime.strptime(shift["arrived_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                l_dt = datetime.strptime(shift["left_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                secs = max(0, int((l_dt - a_dt).total_seconds()))
+            add_worker_stat(shift["worker_id"], to_local_date(shift["arrived_at"]), came=1, worked_seconds=secs)
+
         shifts_cur = await self._conn.execute(
             "DELETE FROM worker_shifts WHERE arrived_at < ?",
             (today_start_utc,),
@@ -849,6 +890,23 @@ class Database:
                 add_stat(to_local_date(order["created_at"]), arrived=1)
             if order["status"] == "done" and order["finished_at"]:
                 add_stat(to_local_date(order["finished_at"]), done=1)
+                done_items = await self._all(
+                    "SELECT worker_id, price, currency, finished_at FROM order_items "
+                    "WHERE order_id = ? AND worker_id IS NOT NULL AND status = 'done'",
+                    (order["id"],),
+                )
+                per_worker = {}
+                for it in done_items:
+                    w_entry = per_worker.setdefault(it["worker_id"], [order["finished_at"], 0, 0])
+                    if it["finished_at"] and it["finished_at"] > w_entry[0]:
+                        w_entry[0] = it["finished_at"]
+                    if it["currency"] == "RUB":
+                        w_entry[1] += it["price"]
+                    elif it["currency"] == "UZS":
+                        w_entry[2] += it["price"]
+                for wid, (w_fin, w_rub, w_uzs) in per_worker.items():
+                    add_worker_stat(wid, to_local_date(w_fin), cars_done=1, rub=w_rub, uzs=w_uzs)
+
             order_payments = await self._all(
                 "SELECT amount, currency, created_at FROM payments WHERE order_id = ?",
                 (order["id"],),
@@ -872,6 +930,20 @@ class Database:
                 (date_str, arrived, done, rub, uzs),
             )
 
+        for (wid, date_str), (came, worked_seconds, cars_done, rub, uzs) in worker_delta.items():
+            await self._conn.execute(
+                "INSERT INTO worker_daily_stats "
+                "(worker_id, stat_date, came, worked_seconds, cars_done, rub_total, uzs_total) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(worker_id, stat_date) DO UPDATE SET "
+                "came = MAX(worker_daily_stats.came, excluded.came), "
+                "worked_seconds = worker_daily_stats.worked_seconds + excluded.worked_seconds, "
+                "cars_done = worker_daily_stats.cars_done + excluded.cars_done, "
+                "rub_total = worker_daily_stats.rub_total + excluded.rub_total, "
+                "uzs_total = worker_daily_stats.uzs_total + excluded.uzs_total",
+                (wid, date_str, came, worked_seconds, cars_done, rub, uzs),
+            )
+
         for order_id in old_order_ids:
             await self._conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
 
@@ -879,6 +951,78 @@ class Database:
         if shifts_deleted > 0 or old_order_ids:
             await self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         return {"shifts_deleted": shifts_deleted, "orders_archived": len(old_order_ids)}
+
+    async def worker_month_stats(self, worker_id: int, start_utc: str, end_utc: str, tz) -> dict:
+        """Ishchining joriy oydagi kelgan kunlari, ishlagan soati, mashinalar soni va keltirgan tushumi."""
+        def to_local_date(utc_str: str) -> str:
+            dt = datetime.strptime(utc_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            return dt.astimezone(tz).strftime("%Y-%m-%d")
+
+        start_date = to_local_date(start_utc)
+        end_date = to_local_date(end_utc)
+        now_dt = datetime.now(timezone.utc)
+        today_start_utc = (
+            datetime.now(tz)
+            .replace(hour=0, minute=0, second=0, microsecond=0)
+            .astimezone(timezone.utc)
+            .strftime("%Y-%m-%d %H:%M:%S")
+        )
+
+        came_dates = set()
+        worked_seconds = 0
+        cars_done = 0
+        income_map = {"RUB": 0, "UZS": 0}
+
+        archived_rows = await self._all(
+            "SELECT * FROM worker_daily_stats "
+            "WHERE worker_id = ? AND stat_date >= ? AND stat_date < ?",
+            (worker_id, start_date, end_date),
+        )
+        for row in archived_rows:
+            if row["came"]:
+                came_dates.add(row["stat_date"])
+            worked_seconds += row["worked_seconds"]
+            cars_done += row["cars_done"]
+            income_map["RUB"] += row["rub_total"]
+            income_map["UZS"] += row["uzs_total"]
+
+        live_shifts = await self._all(
+            "SELECT * FROM worker_shifts "
+            "WHERE worker_id = ? AND arrived_at >= ? AND arrived_at < ?",
+            (worker_id, start_utc, end_utc),
+        )
+        for shift in live_shifts:
+            came_dates.add(to_local_date(shift["arrived_at"]))
+            a_dt = datetime.strptime(shift["arrived_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            if shift["left_at"]:
+                l_dt = datetime.strptime(shift["left_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                worked_seconds += max(0, int((l_dt - a_dt).total_seconds()))
+            elif shift["arrived_at"] >= today_start_utc:
+                worked_seconds += max(0, int((now_dt - a_dt).total_seconds()))
+
+        live_items = await self._all(
+            "SELECT order_id, price, currency FROM order_items "
+            "WHERE worker_id = ? AND status = 'done' AND finished_at >= ? AND finished_at < ?",
+            (worker_id, start_utc, end_utc),
+        )
+        live_order_ids = set()
+        for item in live_items:
+            live_order_ids.add(item["order_id"])
+            if item["currency"] in income_map:
+                income_map[item["currency"]] += item["price"]
+        cars_done += len(live_order_ids)
+
+        income_list = [
+            {"currency": cur, "total": total}
+            for cur, total in sorted(income_map.items())
+            if total > 0
+        ]
+        return {
+            "days_came": len(came_dates),
+            "worked_seconds": worked_seconds,
+            "cars_done": cars_done,
+            "income": income_list,
+        }
 
     async def report(self, start_utc: str, end_utc: str, tz=None) -> dict:
         arrived = await self._one(
