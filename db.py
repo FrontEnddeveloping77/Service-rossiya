@@ -454,6 +454,21 @@ class Database:
         return claimed
 
     # ---------- ishchi keldi/ketdi ----------
+    async def is_worker_at_work(self, worker_id: int, tz) -> bool:
+        """Ishchi bugun ishxonaga kelganini va hali ketmaganini tekshiradi."""
+        today_start_utc = (
+            datetime.now(tz)
+            .replace(hour=0, minute=0, second=0, microsecond=0)
+            .astimezone(timezone.utc)
+            .strftime("%Y-%m-%d %H:%M:%S")
+        )
+        row = await self._one(
+            "SELECT 1 FROM worker_shifts "
+            "WHERE worker_id = ? AND arrived_at >= ? AND left_at IS NULL LIMIT 1",
+            (worker_id, today_start_utc),
+        )
+        return row is not None
+
     async def record_worker_arrival(self, worker_id: int) -> str:
         now = utcnow()
         await self._conn.execute(
@@ -682,6 +697,21 @@ class Database:
         return claimed
 
     # ---------- ishchi keldi/ketdi ----------
+    async def is_worker_at_work(self, worker_id: int, tz) -> bool:
+        """Ishchi bugun ishxonaga kelganini va hali ketmaganini tekshiradi."""
+        today_start_utc = (
+            datetime.now(tz)
+            .replace(hour=0, minute=0, second=0, microsecond=0)
+            .astimezone(timezone.utc)
+            .strftime("%Y-%m-%d %H:%M:%S")
+        )
+        row = await self._one(
+            "SELECT 1 FROM worker_shifts "
+            "WHERE worker_id = ? AND arrived_at >= ? AND left_at IS NULL LIMIT 1",
+            (worker_id, today_start_utc),
+        )
+        return row is not None
+
     async def record_worker_arrival(self, worker_id: int) -> str:
         now = utcnow()
         await self._conn.execute(

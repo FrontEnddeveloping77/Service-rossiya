@@ -148,6 +148,7 @@ TEXTS = {
         "worker_left_done": "👋 Ketganingiz tasdiqlandi ({time}).\n⏱️ Ishlagan vaqtingiz: <b>{duration}</b>\nAdminga video xabaringiz yuborildi!",
         "worker_left_done_no_arrival": "👋 Ketganingiz tasdiqlandi ({time}). Adminga video xabaringiz yuborildi!",
         "worker_arrived_admin_notice": "🟢 <b>Ishchi ishxonaga keldi</b>\n\n👷 Ishchi: {worker}\n🔧 Kasbi: {specialty}\n📱 Telefon: +{phone}\n🕒 Vaqt: <b>{time}</b>\n\n🎥 Video xabari quyida 👇",
+        "worker_must_check_in": "❗ Mashina tuzatish uchun avval «🟢 Men ishxonaga keldim» tugmasini bosib, dumaloq video xabar yuboring.",
         "worker_left_admin_notice": (
             "🔴 <b>Ishchi ishxonadan ketdi</b>\n\n"
             "👷 Ishchi: {worker}\n"
@@ -330,6 +331,7 @@ TEXTS = {
         "worker_left_done": "👋 Уход подтверждён ({time}).\n⏱️ Отработанное время: <b>{duration}</b>\nВаше видеосообщение отправлено администратору!",
         "worker_left_done_no_arrival": "👋 Уход подтверждён ({time}). Ваше видеосообщение отправлено администратору!",
         "worker_arrived_admin_notice": "🟢 <b>Сотрудник пришёл в мастерскую</b>\n\n👷 Сотрудник: {worker}\n🔧 Специальность: {specialty}\n📱 Телефон: +{phone}\n🕒 Время: <b>{time}</b>\n\n🎥 Видеосообщение ниже 👇",
+        "worker_must_check_in": "❗ Чтобы ремонтировать машину, сначала нажмите «🟢 Я пришёл в мастерскую» и отправьте круглое видеосообщение.",
         "worker_left_admin_notice": (
             "🔴 <b>Сотрудник ушёл из мастерской</b>\n\n"
             "👷 Сотрудник: {worker}\n"

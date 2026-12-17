@@ -184,9 +184,12 @@ async def complete_worker_order_item(call: CallbackQuery, state: FSMContext, bot
     if not worker:
         await call.answer()
         return
+    lang = await db.get_lang(call.from_user.id)
+    if not await db.is_worker_at_work(worker["id"], config.tz):
+        await call.answer(t(lang, "worker_must_check_in"), show_alert=True)
+        return
     item_id = int(call.data.split(":", 1)[1])
     item = await db.complete_order_item(item_id, worker["id"])
-    lang = await db.get_lang(call.from_user.id)
     await call.answer()
     if not item:
         await call.message.answer(t(lang, "edit_not_found"))
@@ -439,12 +442,15 @@ async def worker_attendance_invalid(message: Message, db: Database):
 
 
 @router.message(F.text.in_(variants("btn_add_customer")))
-async def add_customer_start(message: Message, state: FSMContext, db: Database):
+async def add_customer_start(message: Message, state: FSMContext, db: Database, config: Config):
     worker = await db.get_worker_by_tg(message.from_user.id)
     if not worker:
         return
     await state.clear()
     lang = await db.get_lang(message.from_user.id)
+    if not await db.is_worker_at_work(worker["id"], config.tz):
+        await message.answer(t(lang, "worker_must_check_in"), reply_markup=kb.worker_menu(lang))
+        return
     await state.set_state(AddCustomer.car_plate)
     await message.answer(t(lang, "customer_plate_ask"), reply_markup=kb.cancel_kb(lang))
 
@@ -551,6 +557,10 @@ async def finish_customer_service(call: CallbackQuery, state: FSMContext, bot: B
     if not worker:
         await call.answer()
         return
+    if not await db.is_worker_at_work(worker["id"], config.tz):
+        await call.answer(t(lang, "worker_must_check_in"), show_alert=True)
+        await state.clear()
+        return
     data = await state.get_data()
     selected = list(data.get("selected_services", []))
     if not selected:
@@ -593,12 +603,15 @@ async def finish_customer_service(call: CallbackQuery, state: FSMContext, bot: B
 
 
 @router.message(F.text.in_(variants("btn_worker_add_car")))
-async def worker_add_car_start(message: Message, state: FSMContext, db: Database):
+async def worker_add_car_start(message: Message, state: FSMContext, db: Database, config: Config):
     worker = await db.get_worker_by_tg(message.from_user.id)
     if not worker:
         return
     await state.clear()
     lang = await db.get_lang(message.from_user.id)
+    if not await db.is_worker_at_work(worker["id"], config.tz):
+        await message.answer(t(lang, "worker_must_check_in"), reply_markup=kb.worker_menu(lang))
+        return
     await state.set_state(WorkerAddCar.car_plate)
     await message.answer(t(lang, "customer_plate_ask"), reply_markup=kb.cancel_kb(lang))
 
@@ -729,6 +742,10 @@ async def worker_finish_create_services(call: CallbackQuery, state: FSMContext, 
     worker = await db.get_worker_by_tg(call.from_user.id)
     if not worker:
         await call.answer()
+        return
+    if not await db.is_worker_at_work(worker["id"], config.tz):
+        await call.answer(t(lang, "worker_must_check_in"), show_alert=True)
+        await state.clear()
         return
     data = await state.get_data()
     selected = list(data.get("selected_services", []))
