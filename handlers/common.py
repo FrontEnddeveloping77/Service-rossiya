@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 import keyboards as kb
 from config import Config
 from db import Database
-from states import AddCustomer, WorkerAttendance, WorkerEditOrder
+from states import AddCustomer, WorkerAddCar, WorkerAttendance, WorkerEditOrder
 from texts import CHOOSE_LANG, LANGS, CUR_NAME, t, variants
 from utils import (
     attach_display_names,
@@ -299,7 +299,7 @@ async def finish_public_service(call: CallbackQuery, state: FSMContext, db: Data
             logger.warning("Adminga mijoz xabari yuborilmadi: %s", admin_id)
 
 
-@router.message(StateFilter(AddCustomer, WorkerAttendance, WorkerEditOrder), F.text.in_(variants("btn_cancel")))
+@router.message(StateFilter(AddCustomer, WorkerAddCar, WorkerAttendance, WorkerEditOrder), F.text.in_(variants("btn_cancel")))
 async def cancel_add_customer(message: Message, state: FSMContext, db: Database):
     await state.clear()
     lang = await db.get_lang(message.from_user.id)
@@ -449,18 +449,14 @@ async def add_customer_plate(message: Message, state: FSMContext, db: Database):
 
     order, items = await db.find_active_order_by_plate(plate_input)
     if order is None:
-        services = await db.list_services()
-        await state.set_state(AddCustomer.create_services)
-        sent = await message.answer(
-            t(lang, "admin_services_ask"),
-            reply_markup=kb.admin_customer_services_kb(lang, services, set(), [], prefix="wcc"),
-        )
-        await state.update_data(
-            car_plate=plate_input,
-            selected_services=[],
-            custom_services=[],
-            kb_msg_id=sent.message_id,
-        )
+        open_orders = await db.list_open_orders()
+        if open_orders:
+            await message.answer(
+                t(lang, "worker_car_not_found_with_list", plate=esc(plate_input)),
+                reply_markup=kb.worker_open_orders_kb(open_orders),
+            )
+        else:
+            await message.answer(t(lang, "worker_car_not_found", plate=esc(plate_input)))
         return
     if not items:
         await message.answer(t(lang, "worker_car_all_taken", plate=esc(order["car_plate"])))
@@ -470,6 +466,33 @@ async def add_customer_plate(message: Message, state: FSMContext, db: Database):
     await state.update_data(order_id=order["id"], car_plate=order["car_plate"], selected_services=[])
     await state.set_state(AddCustomer.services)
     await message.answer(
+        t(lang, "worker_select_car_services", plate=esc(order["car_plate"])),
+        reply_markup=kb.worker_order_services_kb(lang, localized_items, set()),
+    )
+
+
+@router.callback_query(AddCustomer.car_plate, F.data.startswith("pickopenorder:"))
+async def pick_open_order_for_repair(call: CallbackQuery, state: FSMContext, db: Database):
+    order_id = int(call.data.split(":", 1)[1])
+    lang = await db.get_lang(call.from_user.id)
+    order = await db.get_order(order_id)
+    items = await db.list_unassigned_order_items(order_id) if order else []
+    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    if not order or order["status"] not in ("new", "in_progress"):
+        await call.message.answer(t(lang, "edit_not_found"), reply_markup=kb.worker_menu(lang))
+        await state.clear()
+        return
+    if not items:
+        await call.message.answer(t(lang, "worker_car_all_taken", plate=esc(order["car_plate"])))
+        return
+    localized_items = await attach_display_names(db, items, lang)
+    await state.update_data(order_id=order["id"], car_plate=order["car_plate"], selected_services=[])
+    await state.set_state(AddCustomer.services)
+    await call.message.answer(
         t(lang, "worker_select_car_services", plate=esc(order["car_plate"])),
         reply_markup=kb.worker_order_services_kb(lang, localized_items, set()),
     )
@@ -559,7 +582,39 @@ async def finish_customer_service(call: CallbackQuery, state: FSMContext, bot: B
     await state.clear()
 
 
-@router.callback_query(AddCustomer.create_services, F.data.startswith("wccsvc:"))
+@router.message(F.text.in_(variants("btn_worker_add_car")))
+async def worker_add_car_start(message: Message, state: FSMContext, db: Database):
+    worker = await db.get_worker_by_tg(message.from_user.id)
+    if not worker:
+        return
+    await state.clear()
+    lang = await db.get_lang(message.from_user.id)
+    await state.set_state(WorkerAddCar.car_plate)
+    await message.answer(t(lang, "customer_plate_ask"), reply_markup=kb.cancel_kb(lang))
+
+
+@router.message(WorkerAddCar.car_plate, F.text)
+async def worker_add_car_plate(message: Message, state: FSMContext, db: Database):
+    lang = await db.get_lang(message.from_user.id)
+    plate_input = " ".join(message.text.split()).upper()
+    if not 3 <= len(normalize_plate_key(plate_input)) <= 30 or len(plate_input) > 50:
+        await message.answer(t(lang, "customer_plate_bad"))
+        return
+    services = await db.list_services()
+    await state.set_state(WorkerAddCar.services)
+    sent = await message.answer(
+        t(lang, "admin_services_ask"),
+        reply_markup=kb.admin_customer_services_kb(lang, services, set(), [], prefix="wcc"),
+    )
+    await state.update_data(
+        car_plate=plate_input,
+        selected_services=[],
+        custom_services=[],
+        kb_msg_id=sent.message_id,
+    )
+
+
+@router.callback_query(WorkerAddCar.services, F.data.startswith("wccsvc:"))
 async def worker_toggle_create_service(call: CallbackQuery, state: FSMContext, db: Database):
     service_id = int(call.data.split(":", 1)[1])
     lang = await db.get_lang(call.from_user.id)
@@ -577,7 +632,7 @@ async def worker_toggle_create_service(call: CallbackQuery, state: FSMContext, d
     )
 
 
-@router.callback_query(AddCustomer.create_services, F.data.startswith("wcccustom:"))
+@router.callback_query(WorkerAddCar.services, F.data.startswith("wcccustom:"))
 async def worker_toggle_custom_service(call: CallbackQuery, state: FSMContext, db: Database):
     idx = int(call.data.split(":", 1)[1])
     lang = await db.get_lang(call.from_user.id)
@@ -593,7 +648,7 @@ async def worker_toggle_custom_service(call: CallbackQuery, state: FSMContext, d
     )
 
 
-@router.message(AddCustomer.create_services, F.text)
+@router.message(WorkerAddCar.services, F.text)
 async def worker_add_custom_services_text(message: Message, state: FSMContext, bot: Bot, db: Database):
     lang = await db.get_lang(message.from_user.id)
     parsed = parse_custom_services(message.text, allow_unpriced=True)
@@ -627,7 +682,7 @@ async def worker_add_custom_services_text(message: Message, state: FSMContext, b
 
 async def _ask_next_worker_custom_price(message: Message, state: FSMContext, lang: str, custom_services: list, idx: int):
     item = custom_services[idx]
-    await state.set_state(AddCustomer.create_custom_price)
+    await state.set_state(WorkerAddCar.custom_price)
     sent = await message.answer(
         t(lang, "ask_custom_service_price", name=esc(item["name"])),
         reply_markup=kb.price_presets_kb(lang, prefix="wcc"),
@@ -658,7 +713,7 @@ async def _finalize_worker_car_order(
     await state.clear()
 
 
-@router.callback_query(AddCustomer.create_services, F.data == "wccsvc_done")
+@router.callback_query(WorkerAddCar.services, F.data == "wccsvc_done")
 async def worker_finish_create_services(call: CallbackQuery, state: FSMContext, bot: Bot, db: Database, config: Config):
     lang = await db.get_lang(call.from_user.id)
     worker = await db.get_worker_by_tg(call.from_user.id)
@@ -693,7 +748,7 @@ async def worker_finish_create_services(call: CallbackQuery, state: FSMContext, 
     await _finalize_worker_car_order(bot, db, config, call.message, state, worker, lang, plate, selected, custom_services)
 
 
-@router.callback_query(AddCustomer.create_custom_price, F.data.startswith("wccprice:"))
+@router.callback_query(WorkerAddCar.custom_price, F.data.startswith("wccprice:"))
 async def worker_pick_custom_price(call: CallbackQuery, state: FSMContext, bot: Bot, db: Database, config: Config):
     lang = await db.get_lang(call.from_user.id)
     worker = await db.get_worker_by_tg(call.from_user.id)
@@ -735,7 +790,7 @@ async def worker_pick_custom_price(call: CallbackQuery, state: FSMContext, bot: 
     )
 
 
-@router.message(AddCustomer.create_custom_price, F.text)
+@router.message(WorkerAddCar.custom_price, F.text)
 async def worker_manual_custom_price(message: Message, state: FSMContext, bot: Bot, db: Database, config: Config):
     lang = await db.get_lang(message.from_user.id)
     worker = await db.get_worker_by_tg(message.from_user.id)

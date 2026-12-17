@@ -30,8 +30,12 @@ class EditService(StatesGroup):
 class AddCustomer(StatesGroup):
     car_plate = State()
     services = State()
-    create_services = State()
-    create_custom_price = State()
+
+
+class WorkerAddCar(StatesGroup):
+    car_plate = State()
+    services = State()
+    custom_price = State()
 
 
 class WorkerAttendance(StatesGroup):

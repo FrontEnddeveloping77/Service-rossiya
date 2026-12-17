@@ -51,7 +51,7 @@ def worker_menu(lang: str) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=t(lang, "btn_worker_arrived")), KeyboardButton(text=t(lang, "btn_worker_left"))],
-            [KeyboardButton(text=t(lang, "btn_add_customer"))],
+            [KeyboardButton(text=t(lang, "btn_add_customer")), KeyboardButton(text=t(lang, "btn_worker_add_car"))],
             [KeyboardButton(text=t(lang, "btn_active_orders")), KeyboardButton(text=t(lang, "btn_edit_orders"))],
             [KeyboardButton(text=t(lang, "btn_lang"))],
         ],
@@ -255,6 +255,14 @@ def worker_order_services_kb(lang: str, items: list, selected: set) -> InlineKey
         rows.append([InlineKeyboardButton(text=text, callback_data=f"custsvc:{item['id']}")])
     rows.append([InlineKeyboardButton(text=t(lang, "btn_services_done"), callback_data="custsvc_done")])
     rows.append([InlineKeyboardButton(text=t(lang, "btn_cancel_action"), callback_data="custsvc_cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def worker_open_orders_kb(orders: list) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=f"🚗 {order['car_plate']}", callback_data=f"pickopenorder:{order['id']}")]
+        for order in orders
+    ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

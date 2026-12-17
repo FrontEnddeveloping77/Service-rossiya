@@ -395,6 +395,15 @@ class Database:
         """Admin mashina qabul qilganda ishchisiz buyurtma va xizmatlarni yaratadi."""
         return await self.create_car_order(car_plate, service_ids, custom_services, worker_id=None)
 
+    async def list_open_orders(self):
+        """Hali ishchiga biriktirilmagan xizmati bor faol mashinalar ro'yxati."""
+        return await self._all(
+            "SELECT o.* FROM orders o "
+            "WHERE o.car_plate IS NOT NULL AND o.status IN ('new', 'in_progress') "
+            "AND EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.worker_id IS NULL AND oi.status = 'in_progress') "
+            "ORDER BY o.id DESC LIMIT 20"
+        )
+
     async def list_unassigned_order_items(self, order_id: int):
         return await self._all(
             "SELECT * FROM order_items "
@@ -613,6 +622,15 @@ class Database:
     async def create_admin_car_order(self, car_plate: str, service_ids: list, custom_services: list) -> dict:
         """Admin mashina qabul qilganda ishchisiz buyurtma va xizmatlarni yaratadi."""
         return await self.create_car_order(car_plate, service_ids, custom_services, worker_id=None)
+
+    async def list_open_orders(self):
+        """Hali ishchiga biriktirilmagan xizmati bor faol mashinalar ro'yxati."""
+        return await self._all(
+            "SELECT o.* FROM orders o "
+            "WHERE o.car_plate IS NOT NULL AND o.status IN ('new', 'in_progress') "
+            "AND EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.worker_id IS NULL AND oi.status = 'in_progress') "
+            "ORDER BY o.id DESC LIMIT 20"
+        )
 
     async def list_unassigned_order_items(self, order_id: int):
         return await self._all(
