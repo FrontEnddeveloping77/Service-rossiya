@@ -1,5 +1,5 @@
 from aiogram import F, Router
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, Message
 
 import keyboards as kb
@@ -13,11 +13,20 @@ LANGUAGE_TEXTS = {
 }
 
 
-@router.message(CommandStart())
-async def cmd_start(message: Message, config: Config) -> None:
+async def _show_language_menu(message: Message, config: Config) -> None:
     if not message.from_user or message.from_user.id not in config.admin_ids:
         return
     await message.answer("Выберите язык интерфейса:", reply_markup=kb.lang_kb())
+
+
+@router.message(CommandStart())
+async def cmd_start(message: Message, config: Config) -> None:
+    await _show_language_menu(message, config)
+
+
+@router.message(Command("language"))
+async def cmd_language(message: Message, config: Config) -> None:
+    await _show_language_menu(message, config)
 
 
 @router.callback_query(F.data.startswith("lang:"))
