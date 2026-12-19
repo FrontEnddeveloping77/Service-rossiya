@@ -3,9 +3,13 @@ import logging
 import sys
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import ReplyKeyboardRemove
 
-from config import load_config
+from config import Config, load_config
 from handlers.common import router as language_router
+
+logger = logging.getLogger(__name__)
 
 
 def setup_logging() -> None:
@@ -14,6 +18,22 @@ def setup_logging() -> None:
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
         stream=sys.stdout,
     )
+
+
+async def remove_old_menus(bot: Bot, config: Config) -> None:
+    for admin_id in sorted(config.admin_ids):
+        try:
+            await bot.send_message(
+                admin_id,
+                "Нижнее меню удалено. Для выбора языка отправьте /start.",
+                reply_markup=ReplyKeyboardRemove(),
+            )
+        except TelegramAPIError as exc:
+            logger.warning(
+                "Не удалось удалить старое меню для admin %s: %s",
+                admin_id,
+                type(exc).__name__,
+            )
 
 
 async def main() -> None:
@@ -25,6 +45,7 @@ async def main() -> None:
 
     try:
         await bot.delete_webhook(drop_pending_updates=True)
+        await remove_old_menus(bot, config)
         await dispatcher.start_polling(
             bot,
             allowed_updates=dispatcher.resolve_used_update_types(),
